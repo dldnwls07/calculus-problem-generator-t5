@@ -1,11 +1,17 @@
-"""미분·적분 문제 생성과 채점을 한 곳에 모은 모듈.
+"""미분·적분 문제 생성, 풀이 과정, 채점, LaTeX 변환을 한 곳에 모은 모듈.
 
-make_dataset.py(학습 데이터 만들기), train.py(정답률 평가), solve.py(문제 풀기)가
+make_dataset.py(학습 데이터 만들기), train.py(학습·정답률 평가), solve.py(문제 풀기)가
 모두 이 모듈을 써서 문제 형식이 어긋나지 않게 합니다.
+
+세 가지 문자열 형식이 있습니다.
+- 문제 문장(ASCII): "derivative: 18*x**10"  ← 데이터에 저장하는 기본 형식
+- 모델용 문장: 숫자를 자릿수로 쪼갠 것   "derivative: 1 8*x**1 0"
+- 사람용 LaTeX:                           "\\frac{d}{dx} 18 x^{10}"
 """
 import random
+import re
 
-from sympy import Integer, Poly, Symbol, latex, simplify, sympify
+from sympy import Integer, Poly, Rational, Symbol, latex, simplify, sympify
 
 x = Symbol('x')
 
@@ -17,24 +23,41 @@ PREFIX = {
     'definite': 'definite integral',
 }
 PROBLEM_TYPES = tuple(PREFIX)
+NAMES = {'derivative': '미분', 'indefinite': '부정적분', 'definite': '정적분'}
+
+# ---- 문제 범위 ----
+# 학습(in): 계수 절댓값 1~20, 차수 0~10
+# 일반화 시험용(out-of-distribution): 학습 때 한 번도 안 나온 범위
+#   ood_coef:   계수 절댓값 21~50 (차수는 학습과 같음)
+#   ood_degree: 차수 11~15인 항이 반드시 하나 들어감 (계수는 학습과 같음)
+DISTRIBUTIONS = {
+    'in': {'coef': (1, 20), 'degree': (0, 10), 'must_degree': None},
+    'ood_coef': {'coef': (21, 50), 'degree': (0, 10), 'must_degree': None},
+    'ood_degree': {'coef': (1, 20), 'degree': (0, 15), 'must_degree': (11, 15)},
+}
 
 
-def random_polynomial(rng, max_terms=3, max_degree=10, max_coef=20):
+def random_polynomial(rng, dist='in', max_terms=3):
     """1~max_terms개 항으로 된 다항식. 예전에는 a*x**n 한 항뿐이었음."""
+    cfg = DISTRIBUTIONS[dist]
     n_terms = rng.randint(1, max_terms)
-    degrees = rng.sample(range(max_degree + 1), n_terms)
+    lo, hi = cfg['degree']
+    if cfg['must_degree']:
+        first = rng.randint(*cfg['must_degree'])
+        others = [d for d in range(lo, hi + 1) if d != first]
+        degrees = [first] + rng.sample(others, n_terms - 1)
+    else:
+        degrees = rng.sample(range(lo, hi + 1), n_terms)
     expr = Integer(0)
     for d in degrees:
-        coef = 0
-        while coef == 0:
-            coef = rng.randint(-max_coef, max_coef)
+        coef = rng.randint(*cfg['coef']) * rng.choice((-1, 1))
         expr += coef * x**d
     return expr
 
 
-def make_problem(problem_type, rng):
-    """(모델 입력 문장, 정답 문자열)을 돌려줍니다."""
-    poly = random_polynomial(rng)
+def make_problem(problem_type, rng, dist='in'):
+    """(문제 문장, 정답 문자열)을 돌려줍니다."""
+    poly = random_polynomial(rng, dist)
     # 다항식 전용 Poly 연산이 일반 diff/integrate보다 훨씬 빠름 (결과는 같음)
     p = Poly(poly, x)
     if problem_type == 'derivative':
@@ -51,10 +74,106 @@ def make_problem(problem_type, rng):
     raise ValueError(f'모르는 문제 유형: {problem_type}')
 
 
+def parse_question(question):
+    """문제 문장 → (유형, 다항식, 하한, 상한). 정적분이 아니면 하한·상한은 None."""
+    for problem_type, prefix in PREFIX.items():
+        head = f'{prefix}: '
+        if question.startswith(head):
+            body = question[len(head):]
+            if problem_type == 'definite':
+                expr, bounds = body.split(' from ')
+                a, b = bounds.split(' to ')
+                return problem_type, sympify(expr, locals={'x': x}), int(a), int(b)
+            return problem_type, sympify(body, locals={'x': x}), None, None
+    raise ValueError(f'알 수 없는 문제 형식: {question}')
+
+
+# ---- 풀이 과정 ----
+# 정답만 주면 모델이 "숫자 패턴"을 외우기 쉬움.
+# 항마다 규칙을 적용하는 과정을 같이 쓰게 하면, 모델이 거듭제곱 미분·적분 규칙 자체를 배움.
+def _terms(expr):
+    """다항식의 항을 차수 내림차순으로 (계수, 차수) 목록으로."""
+    return [(coef, n) for (n,), coef in Poly(expr, x).terms()]
+
+
+def _power(n):
+    return 'x' if n == 1 else f'x**{n}'
+
+
+def _step_derivative(coef, n):
+    term = str(coef * x**n)
+    if n == 0:
+        return f'd({term}) = 0'
+    if n == 1:
+        return f'd({term}) = {coef}'
+    return f'd({term}) = {coef}*{n}*{_power(n - 1)} = {coef * n * x**(n - 1)}'
+
+
+def _step_integral(coef, n):
+    term = str(coef * x**n)
+    result = Rational(coef, n + 1) * x**(n + 1)
+    if n == 0:
+        return f'int({term}) = {result}'
+    return f'int({term}) = {coef}/{n + 1}*{_power(n + 1)} = {result}'
+
+
+def solution_steps(question):
+    """문제 문장 → 풀이 과정 + 최종 답 (ASCII). 마지막은 항상 'answer: 정답'.
+
+    예) 'derivative: 3*x**4 - 5*x' →
+        'd(3*x**4) = 3*4*x**3 = 12*x**3 ; d(-5*x) = -5 ; answer: 12*x**3 - 5'
+    """
+    problem_type, expr, a, b = parse_question(question)
+    terms = _terms(expr)
+    if problem_type == 'derivative':
+        steps = [_step_derivative(c, n) for c, n in terms]
+        answer = str(Poly(expr, x).diff(x).as_expr())
+    else:
+        steps = [_step_integral(c, n) for c, n in terms]
+        antiderivative = Poly(expr, x).integrate(x)
+        if problem_type == 'indefinite':
+            answer = f'{antiderivative.as_expr()} + C'
+        else:
+            fb, fa = antiderivative.eval(b), antiderivative.eval(a)
+            steps += [f'F(x) = {antiderivative.as_expr()}', f'F({b}) = {fb}', f'F({a}) = {fa}']
+            answer = str(fb - fa)
+    return ' ; '.join(steps + [f'answer: {answer}'])
+
+
+def extract_answer(model_output):
+    """풀이 과정이 섞인 모델 출력에서 최종 답만 꺼냄. 'answer:'가 없으면 전체를 답으로 봄."""
+    return model_output.rsplit('answer:', 1)[-1].strip()
+
+
+# ---- 숫자 자릿수 쪼개기 ----
+# T5 토크나이저는 "180" 같은 수를 한 덩어리 토큰으로 읽어서, 모델이 18*10=180 같은 곱셈을
+# 숫자 조합마다 따로 외워야 함. "1 8 0"처럼 자릿수로 쪼개면 자릿수 단위 계산을 배우기 쉬움.
+_DIGITS = re.compile(r'\d{2,}')
+_SPACED_DIGITS = re.compile(r'(?<=\d) (?=\d)')
+
+
+def split_digits(text):
+    return _DIGITS.sub(lambda m: ' '.join(m.group()), text)
+
+
+def join_digits(text):
+    return _SPACED_DIGITS.sub('', text)
+
+
+def to_model_text(text, digits):
+    return split_digits(text) if digits else text
+
+
+def from_model_text(text, digits):
+    return join_digits(text) if digits else text
+
+
+# ---- 채점 ----
 def is_correct(prediction, answer):
-    """모델 답이 정답과 수학적으로 같은지 SymPy로 확인 (항 순서가 달라도 정답 처리)."""
+    """모델 답이 정답과 수학적으로 같은지 SymPy로 확인 (항 순서가 달라도 정답 처리).
+    prediction에 풀이 과정이 섞여 있으면 'answer:' 뒤만 봄."""
     def parse(text):
-        text = text.replace('+ C', '').strip()
+        text = extract_answer(text).replace('+ C', '').strip()
         return sympify(text, locals={'x': x})
     try:
         return simplify(parse(prediction) - parse(answer)) == 0
@@ -63,58 +182,66 @@ def is_correct(prediction, answer):
 
 
 # ---- 사람이 보는 LaTeX 표기 ----
-# 모델은 T5 토크나이저가 읽을 수 있는 ASCII 형식(예: "integrate: 3*x**2")으로 학습하고,
-# 사람에게 보여 줄 때만 LaTeX(예: \int 3x^{2}\,dx)로 바꿉니다.
+# 모델은 T5 토크나이저가 읽을 수 있는 ASCII 형식으로 학습하고, 사람에게 보여 줄 때만 LaTeX로 바꿉니다.
 # T5 토크나이저에는 { } \ 같은 LaTeX 문자가 없어서, LaTeX를 그대로 학습시키면 모델이 답을 쓸 수 없습니다.
-NAMES = {'derivative': '미분', 'indefinite': '부정적분', 'definite': '정적분'}
+def _tex(expr):
+    return latex(expr, order='lex')
 
 
-def _expr_latex(text):
-    return latex(sympify(text, locals={'x': x}), order='lex')
-
-
-def _wrapped(text):
+def _wrapped(expr):
     """항이 여러 개이거나 음수일 때만 괄호로 감쌈: 3x^2 → 3 x^{2}, 3x^2+1 → \\left(3 x^{2} + 1\\right)"""
-    expr = sympify(text, locals={'x': x})
-    body = latex(expr, order='lex')
+    body = _tex(expr)
     return rf'\left({body}\right)' if expr.is_Add or body.startswith('-') else body
 
 
 def problem_to_latex(question):
-    """모델 입력 문장 → LaTeX 문제식. 예) 'derivative: 3*x**2' → '\\frac{d}{dx}\\left(3 x^{2}\\right)'"""
-    for problem_type, prefix in PREFIX.items():
-        head = f'{prefix}: '
-        if not question.startswith(head) or (problem_type == 'indefinite' and ' from ' in question):
-            continue
-        body = question[len(head):]
-        if problem_type == 'derivative':
-            return rf'\frac{{d}}{{dx}} {_wrapped(body)}'
-        if problem_type == 'indefinite':
-            return rf'\int {_wrapped(body)}\,dx'
-        expr, bounds = body.split(' from ')
-        a, b = bounds.split(' to ')
-        return rf'\int_{{{a}}}^{{{b}}} {_wrapped(expr)}\,dx'
-    raise ValueError(f'알 수 없는 문제 형식: {question}')
+    """문제 문장 → LaTeX 문제식. 예) 'derivative: 3*x**2' → '\\frac{d}{dx} 3 x^{2}'"""
+    problem_type, expr, a, b = parse_question(question)
+    if problem_type == 'derivative':
+        return rf'\frac{{d}}{{dx}} {_wrapped(expr)}'
+    if problem_type == 'indefinite':
+        return rf'\int {_wrapped(expr)}\,dx'
+    return rf'\int_{{{a}}}^{{{b}}} {_wrapped(expr)}\,dx'
 
 
 def answer_to_latex(answer):
     """정답이나 모델 답(ASCII) → LaTeX. 수식으로 못 읽으면 None."""
+    answer = extract_answer(answer)
     has_c = answer.rstrip().endswith('+ C')
     try:
         expr = sympify(answer.replace('+ C', '').strip(), locals={'x': x})
         if not expr.free_symbols <= {x}:  # x 말고 다른 글자가 섞이면 수식이 아닌 것으로 봄
             return None
-        body = latex(expr, order='lex')
+        body = _tex(expr)
     except Exception:
         return None
     return body + (' + C' if has_c else '')
 
 
-def problem_type_of(question):
-    for problem_type, prefix in PREFIX.items():
-        if question.startswith(prefix + ':'):
-            return problem_type
-    return None
+def steps_to_latex(question):
+    """문제 문장 → 사람이 읽는 풀이 과정 LaTeX 줄 목록 (문제지 정답란용)."""
+    problem_type, expr, a, b = parse_question(question)
+    lines = []
+    for coef, n in _terms(expr):
+        term = coef * x**n
+        if problem_type == 'derivative':
+            if n == 0:
+                lines.append(rf'\frac{{d}}{{dx}} {_wrapped(term)} = 0')
+            elif n == 1:
+                lines.append(rf'\frac{{d}}{{dx}} {_wrapped(term)} = {coef}')
+            else:
+                lines.append(rf'\frac{{d}}{{dx}} {_wrapped(term)} = {coef} \cdot {n} \, {_tex(x**(n - 1))}'
+                             rf' = {_tex(coef * n * x**(n - 1))}')
+        else:
+            result = Rational(coef, n + 1) * x**(n + 1)
+            lines.append(rf'\int {_wrapped(term)}\,dx = \frac{{{coef}}}{{{n + 1}}} {_tex(x**(n + 1))}'
+                         rf' = {_tex(result)}')
+    if problem_type == 'definite':
+        antiderivative = Poly(expr, x).integrate(x)
+        fb, fa = antiderivative.eval(b), antiderivative.eval(a)
+        lines.append(rf'F(x) = {_tex(antiderivative.as_expr())}')
+        lines.append(rf'F({b}) - F({a}) = {_tex(fb)} - {_wrapped(fa)} = {_tex(fb - fa)}')
+    return lines
 
 
 def new_rng(seed=None):
