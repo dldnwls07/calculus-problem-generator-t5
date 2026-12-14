@@ -7,9 +7,9 @@ logs/
 *.safetensors
 *.pt
 
-# 생성된 문제 데이터
+# 생성된 문제 데이터 (make_dataset.py로 언제든 다시 만들 수 있음)
+data/
 *_problems.txt
-data/txt/
 
 # 파이썬·에디터 찌꺼기
 __pycache__/

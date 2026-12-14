@@ -1,144 +1,151 @@
-import os
-import re
-from transformers import T5Tokenizer, T5ForConditionalGeneration, TrainingArguments, Trainer
-from datasets import Dataset
+"""make_dataset.py가 만든 문제로 T5를 파인튜닝하고, 따로 떼어 둔 문제로 정답률을 잽니다.
 
-# 텍스트 파일 경로 설정
-data_folder = 'Latex/txt'  # 실제 텍스트 데이터가 위치한 경로로 변경
+사용법 (GPU 권장, Colab 가능):
+    python src/train.py                              # t5-small, data/*.jsonl
+    python src/train.py --model-name t5-base --epochs 5
+"""
+import argparse
+import json
+import random
+from pathlib import Path
 
-# 텍스트 파일을 로드하는 함수
-def load_txt_files(folder_path):
-    """
-    주어진 폴더에서 모든 텍스트 파일을 읽어들이고 데이터를 리스트로 반환
-    """
-    data = []
-    for file_name in os.listdir(folder_path):
-        if file_name.endswith('.txt'):  # 텍스트 파일만 처리
-            file_path = os.path.join(folder_path, file_name)
-            with open(file_path, 'r', encoding='utf-8') as file:
-                content = file.read()  # 텍스트 파일 로드
-                data.append(content)  # 데이터를 리스트에 추가
-    return data
+from problems import is_correct
 
-# 텍스트 파일에서 문제와 풀이를 추출하는 함수
-def extract_problem_and_solution_txt(txt_data):
-    """
-    텍스트 데이터에서 '문제'와 '풀이' 항목을 추출하여 입력과 출력 데이터로 분리
-    """
-    input_data = []
-    output_data = []
-    
-    for entry in txt_data:
-        problems = re.findall(r'문제 \d+: (.*?)\n풀이: (.*?)\n', entry, re.DOTALL)
-        for problem, solution in problems:
-            input_data.append(problem.strip())
-            output_data.append(solution.strip())
-    
-    return input_data, output_data
 
-# 데이터 준비 함수
-def prepare_dataset(data_folder):
-    txt_entries = load_txt_files(folder_path=data_folder)
-    input_data, output_data = extract_problem_and_solution_txt(txt_entries)
-    
-    if not input_data or not output_data:
-        print("입력 데이터 또는 출력 데이터가 비어 있습니다.")
-    
-    # 데이터셋 생성
-    dataset = Dataset.from_dict({
-        'input_text': input_data,
-        'target_text': output_data
-    })
-    
-    return dataset
+def load_examples(data_dir):
+    rows = []
+    for path in sorted(Path(data_dir).glob('*.jsonl')):
+        with path.open(encoding='utf-8') as f:
+            rows += [json.loads(line) for line in f if line.strip()]
+    if not rows:
+        raise SystemExit(f'{data_dir}에 *.jsonl 파일이 없습니다. 먼저 python src/make_dataset.py 를 실행하세요.')
+    return rows
 
-# 데이터 전처리 함수
-def preprocess_data(examples, tokenizer, max_length=256):
-    """
-    입력 텍스트와 타겟 텍스트를 토큰화하여 모델이 학습할 수 있는 형식으로 변환
-    """
-    # 입력과 타겟 텍스트를 토큰화
-    model_inputs = tokenizer(examples['input_text'], max_length=max_length, truncation=True, padding='max_length')
-    labels = tokenizer(examples['target_text'], max_length=max_length, truncation=True, padding='max_length')
 
-    # 타겟 텍스트의 토큰 ID를 라벨로 추가
-    model_inputs['labels'] = labels['input_ids']
-    return model_inputs
+def split(rows, test_ratio, seed):
+    rows = rows[:]
+    random.Random(seed).shuffle(rows)
+    n_test = int(len(rows) * test_ratio)
+    return rows[n_test:], rows[:n_test]
 
-# 메인 실행 코드
-if __name__ == "__main__":
-    # 데이터셋 준비
-    print("데이터셋 준비 중...")
-    dataset = prepare_dataset(data_folder)
-    
-    # 데이터셋 분할 (학습/검증 데이터)
-    print("데이터셋 분할 중...")
-    split_dataset = dataset.train_test_split(test_size=0.2)  # 80% 학습, 20% 검증
-    train_dataset = split_dataset["train"]
-    valid_dataset = split_dataset["test"]
-    
-    # 모델과 토크나이저 로드
-    print("모델과 토크나이저 로드 중...")
-    model_name = "t5-large"  # T5-large 모델 이름으로 변경
-    tokenizer = T5Tokenizer.from_pretrained(model_name)  # 토크나이저 로드
-    model = T5ForConditionalGeneration.from_pretrained(model_name)  # 사전 학습된 모델 로드
-    
-    # 데이터 전처리
-    print("데이터 전처리 중...")
-    train_dataset = train_dataset.map(
-        lambda examples: preprocess_data(examples, tokenizer),
-        batched=True,
-        remove_columns=["input_text", "target_text"]  # 원본 텍스트 제거
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--data-dir', default='data')
+    parser.add_argument('--model-name', default='t5-small',
+                        help='t5-small(약 6천만 파라미터)로도 충분. 예전에는 t5-large(7억)를 썼음')
+    parser.add_argument('--output-dir', default='model/fine_tuned_model')
+    parser.add_argument('--epochs', type=float, default=10)
+    parser.add_argument('--batch-size', type=int, default=32)
+    parser.add_argument('--lr', type=float, default=5e-4, help='T5 파인튜닝에 흔히 쓰는 1e-4~1e-3 범위')
+    parser.add_argument('--max-length', type=int, default=128, help='문제는 길어야 62글자라 128토큰이면 넉넉함')
+    parser.add_argument('--eval-samples', type=int, default=500, help='정답률을 잴 검증 문제 수')
+    parser.add_argument('--seed', type=int, default=42)
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+
+    # 무거운 라이브러리는 실제로 학습할 때만 불러옴
+    import torch
+    from datasets import Dataset
+    from transformers import (AutoModelForSeq2SeqLM, AutoTokenizer, DataCollatorForSeq2Seq,
+                              Seq2SeqTrainer, Seq2SeqTrainingArguments, set_seed)
+
+    set_seed(args.seed)
+    train_rows, valid_rows = split(load_examples(args.data_dir), 0.1, args.seed)
+    print(f'학습 {len(train_rows)}문제 / 검증 {len(valid_rows)}문제')
+
+    tokenizer = AutoTokenizer.from_pretrained(args.model_name)
+    model = AutoModelForSeq2SeqLM.from_pretrained(args.model_name)
+    check_tokenizer(tokenizer, train_rows[:200])
+
+    def tokenize(batch):
+        # 패딩은 여기서 하지 않고 DataCollator가 배치마다 필요한 만큼만 함 (예전: 항상 256칸 채움)
+        enc = tokenizer(batch['input'], max_length=args.max_length, truncation=True)
+        enc['labels'] = tokenizer(text_target=batch['target'], max_length=args.max_length,
+                                  truncation=True)['input_ids']
+        return enc
+
+    columns = ['type', 'input', 'target']
+    train_ds = Dataset.from_list(train_rows).map(tokenize, batched=True, remove_columns=columns)
+    valid_ds = Dataset.from_list(valid_rows).map(tokenize, batched=True, remove_columns=columns)
+
+    # 라벨 패딩을 -100으로 채워 손실 계산에서 빼 줌
+    # (예전 코드는 패딩 토큰까지 정답으로 학습해서 "빈칸 맞히기"에 학습량을 낭비했음)
+    collator = DataCollatorForSeq2Seq(tokenizer, model=model, label_pad_token_id=-100)
+
+    use_cuda = torch.cuda.is_available()
+    training_args = Seq2SeqTrainingArguments(
+        output_dir='results',
+        eval_strategy='epoch',
+        save_strategy='epoch',
+        logging_strategy='epoch',
+        save_total_limit=2,
+        load_best_model_at_end=True,
+        metric_for_best_model='eval_loss',
+        learning_rate=args.lr,
+        per_device_train_batch_size=args.batch_size,
+        per_device_eval_batch_size=args.batch_size,
+        num_train_epochs=args.epochs,
+        weight_decay=0.01,
+        fp16=False,  # T5는 fp16에서 값이 넘쳐 손실이 nan이 되기 쉬움
+        bf16=use_cuda and torch.cuda.is_bf16_supported(),
+        report_to='none',
+        seed=args.seed,
     )
-    valid_dataset = valid_dataset.map(
-        lambda examples: preprocess_data(examples, tokenizer),
-        batched=True,
-        remove_columns=["input_text", "target_text"]
-    )
-    
-    # 훈련 인자 설정
-    print("훈련 인자 설정 중...")
-    training_args = TrainingArguments(
-        output_dir="./results",           # 결과 저장 폴더
-        eval_strategy="epoch",           # 매 에폭마다 평가
-        logging_strategy="epoch",        # 매 에폭마다 로그 출력
-        learning_rate=3e-5,              # 학습률 (조정 가능)
-        per_device_train_batch_size=16,    # 학습 배치 크기
-        per_device_eval_batch_size=16,     # 평가 배치 크기
-        num_train_epochs=10,             # 학습 에폭 수
-        weight_decay=0.01,               # 가중치 감소
-        save_total_limit=2,               # 체크포인트 최대 개수
-        save_strategy="epoch",            # 매 에폭마다 저장
-        logging_dir="./logs",             # 로그 저장 경로
-        logging_steps=100,                # 로그 출력 간격
-        report_to="none",                 # 상태 보고 출력 비활성화
-        remove_unused_columns=True,       # 사용하지 않는 열 제거
-        fp16=True,                        # 혼합 정밀도 활성화
-        gradient_accumulation_steps=4,    # 그래디언트 누적 단계
-        gradient_checkpointing=True       # 그래디언트 체크포인팅 활성화
-    )
-    
-    # Trainer 객체 생성 전에 train_dataset이 비어 있지 않은지 확인
-    if len(train_dataset) == 0:
-        raise ValueError("train_dataset이 비어 있습니다. 데이터셋을 확인하세요.")
-    
-    # Trainer 객체 생성
-    print("Trainer 객체 생성 중...")
-    trainer = Trainer(
+
+    trainer = Seq2SeqTrainer(
         model=model,
         args=training_args,
-        train_dataset=train_dataset,
-        eval_dataset=valid_dataset,
-        tokenizer=tokenizer
+        train_dataset=train_ds,
+        eval_dataset=valid_ds,
+        data_collator=collator,
+        processing_class=tokenizer,
     )
-    
-    # 모델 학습
-    print("모델 학습 시작...")
     trainer.train()
-    
-    # 학습된 모델 저장
-    print("학습된 모델 저장 중...")
-    model.save_pretrained("model/fine_tuned_model")  # 모델 저장
-    tokenizer.save_pretrained("model/fine_tuned_model")  # 토크나이저 저장
-    
-    print("모델 학습 및 저장이 완료되었습니다.")
+    trainer.save_model(args.output_dir)
+    tokenizer.save_pretrained(args.output_dir)
+    print(f'모델 저장: {args.output_dir}')
+
+    # 손실(loss)만으로는 "실제로 맞혔는지" 알 수 없어서, 검증 문제를 직접 풀려 보고 SymPy로 채점
+    report = evaluate_accuracy(model, tokenizer, valid_rows[:args.eval_samples], args)
+    Path(args.output_dir, 'accuracy.json').write_text(json.dumps(report, ensure_ascii=False, indent=2),
+                                                      encoding='utf-8')
+
+
+def check_tokenizer(tokenizer, rows):
+    """토크나이저가 모르는 문자가 있으면 모델이 그 문자를 절대 출력할 수 없으므로 미리 확인."""
+    for row in rows:
+        for text in (row['input'], row['target']):
+            ids = tokenizer(text)['input_ids']
+            if tokenizer.unk_token_id in ids or tokenizer.decode(ids, skip_special_tokens=True) != text:
+                print(f'경고: 토크나이저가 그대로 복원하지 못하는 문장이 있습니다 -> {text!r}')
+                return
+
+
+def evaluate_accuracy(model, tokenizer, rows, args):
+    import torch
+
+    model.eval()
+    device = model.device
+    correct, total = {}, {}
+    for start in range(0, len(rows), args.batch_size):
+        batch = rows[start:start + args.batch_size]
+        enc = tokenizer([r['input'] for r in batch], return_tensors='pt', padding=True).to(device)
+        with torch.no_grad():
+            out = model.generate(**enc, max_new_tokens=args.max_length, num_beams=1)
+        for row, pred in zip(batch, tokenizer.batch_decode(out, skip_special_tokens=True)):
+            total[row['type']] = total.get(row['type'], 0) + 1
+            correct[row['type']] = correct.get(row['type'], 0) + is_correct(pred, row['target'])
+
+    report = {t: correct[t] / total[t] for t in total}
+    report['overall'] = sum(correct.values()) / sum(total.values())
+    for name, acc in report.items():
+        print(f'정답률 {name}: {acc:.1%}')
+    return report
+
+
+if __name__ == '__main__':
+    main()

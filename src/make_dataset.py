@@ -1,78 +1,50 @@
-import random
-from sympy import symbols, diff, integrate
-from tqdm import tqdm  # 진행 상황 표시를 위한 라이브러리
+"""SymPy로 정답이 있는 미분·적분 문제를 만들어 JSONL로 저장합니다.
+
+사용법:
+    python src/make_dataset.py                       # 유형별 10,000문제, data/ 에 저장
+    python src/make_dataset.py --count 2000 --seed 1
+"""
+import argparse
+import json
 import time
+from pathlib import Path
 
-# 미분 문제 생성 함수
-def generate_differentiation_problem():
-    x = symbols('x')  # 변수 x 정의
-    a = random.randint(-100, 100)  # 계수 a를 -100에서 100 사이의 랜덤 값으로 설정
-    while a == 0:  # 계수 a가 0이 아닌지 확인
-        a = random.randint(-100, 100)
-    n = random.randint(1, 20)  # 차수 n을 1에서 20 사이의 랜덤 값으로 설정
-    expression = a * x**n  # 다항식 생성
-    solution = diff(expression, x)  # 다항식의 미분 계산
-    return f"d/dx [{expression}]", str(solution)  # 문제와 솔루션 반환
+from problems import PROBLEM_TYPES, make_problem, new_rng
 
-# 적분 문제 생성 함수
-def generate_integration_problem():
-    x = symbols('x')  # 변수 x 정의
-    a = random.randint(-100, 100)  # 계수 a를 -100에서 100 사이의 랜덤 값으로 설정
-    while a == 0:  # 계수 a가 0이 아닌지 확인
-        a = random.randint(-100, 100)
-    n = random.randint(1, 20)  # 차수 n을 1에서 20 사이의 랜덤 값으로 설정
-    expression = a * x**n  # 다항식 생성
-    solution = integrate(expression, x)  # 다항식의 적분 계산
-    return f"∫[{expression}] dx", f"{solution} + C"  # 문제와 솔루션 반환
 
-# 부정적분 문제 생성 함수
-def generate_anti_differentiation_problem():
-    x = symbols('x')  # 변수 x 정의
-    a = random.randint(-100, 100)  # 계수 a를 -100에서 100 사이의 랜덤 값으로 설정
-    while a == 0:  # 계수 a가 0이 아닌지 확인
-        a = random.randint(-100, 100)
-    n = random.randint(1, 20)  # 차수 n을 1에서 20 사이의 랜덤 값으로 설정
-    expression = a * x**n  # 다항식 생성
-    solution = integrate(expression, x)  # 다항식의 부정적분 계산
-    return f"∫[{expression}] dx", f"{solution} + C"  # 문제와 솔루션 반환
+def generate(problem_type, count, rng, max_tries_factor=20):
+    """중복 없이 정확히 count개를 만들 때까지 반복합니다.
+    (예전 코드는 10,000번 시도한 뒤 중복을 버려서 개수가 10,000개보다 적게 나왔음)"""
+    seen = {}
+    tries = 0
+    while len(seen) < count:
+        tries += 1
+        if tries > count * max_tries_factor:
+            raise RuntimeError(f'{problem_type}: 서로 다른 문제를 {count}개 만들 수 없습니다.')
+        question, answer = make_problem(problem_type, rng)
+        seen.setdefault(question, answer)
+    return [{'type': problem_type, 'input': q, 'target': a} for q, a in seen.items()]
 
-# 문제 생성 및 저장 함수 (텍스트 파일 형식)
-def generate_and_store_problems_txt(problem_type, count):
-    problems = set()  # 중복 방지를 위한 집합
-    problem_list = []  # 텍스트 파일 저장을 위한 리스트
-    print(f"{problem_type} 문제 생성 시작...")
-    
-    for _ in tqdm(range(count), desc=f"{problem_type} 문제 생성"):
-        if problem_type == "differentiation":
-            prompt, solution = generate_differentiation_problem()  # 미분 문제 생성
-        elif problem_type == "integration":
-            prompt, solution = generate_integration_problem()  # 적분 문제 생성
-        elif problem_type == "anti-differentiation":
-            prompt, solution = generate_anti_differentiation_problem()  # 부정적분 문제 생성
-        else:
-            continue  # 인식되지 않는 문제 유형은 건너뜀
-        
-        # 중복 방지
-        if (prompt.strip(), solution.strip()) not in problems:
-            problems.add((prompt.strip(), solution.strip()))
-            problem_number = len(problems)
-            problem_entry = f"문제 {problem_number}: {prompt.strip()}\n풀이: {solution.strip()}\n"
-            problem_list.append(problem_entry)
-    
-    # 텍스트 파일 저장
-    try:
-        with open(f"{problem_type}_problems.txt", "w", encoding='utf-8') as f:  # 문제 저장할 파일 열기
-            f.write("\n".join(problem_list))  # 텍스트 파일 형식으로 저장
-        print(f"{problem_type}_problems.txt 파일이 생성되었습니다.")
-    except Exception as e:
-        print(f"{problem_type} 문제 파일 생성 중 오류 발생: {e}")
 
-# 메인 실행 코드
-if __name__ == "__main__":
-    problem_types = ["differentiation", "integration", "anti-differentiation"]
-    batch_size = 10000  # 생성할 문제 수
-    start_time = time.time()
-    for problem_type in problem_types:
-        generate_and_store_problems_txt(problem_type, batch_size)  # 각 문제 유형에 대해 생성 및 저장
-    end_time = time.time()
-    print(f"총 소요 시간: {end_time - start_time:.2f}초")
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--count', type=int, default=10_000, help='유형별 문제 수')
+    parser.add_argument('--out-dir', type=Path, default=Path('data'))
+    parser.add_argument('--seed', type=int, default=42, help='같은 값이면 같은 데이터가 나옴')
+    args = parser.parse_args()
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    rng = new_rng(args.seed)
+    start = time.time()
+    for problem_type in PROBLEM_TYPES:
+        rows = generate(problem_type, args.count, rng)
+        path = args.out_dir / f'{problem_type}.jsonl'
+        with path.open('w', encoding='utf-8') as f:
+            for row in rows:
+                f.write(json.dumps(row, ensure_ascii=False) + '\n')
+        print(f'{path}: {len(rows)}문제')
+    print(f'총 소요 시간: {time.time() - start:.1f}초')
+
+
+if __name__ == '__main__':
+    main()

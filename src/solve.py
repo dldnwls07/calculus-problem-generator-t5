@@ -1,91 +1,48 @@
-from transformers import T5Tokenizer, T5ForConditionalGeneration
-from sympy.parsing.latex import parse_latex
-from sympy import pretty
-import random
+"""학습된 모델로 문제를 풀고, SymPy 정답과 비교해 맞았는지 보여 줍니다.
 
-def load_model(model_path):
-    if "json" in model_path:
-        print("Loading model from JSON format.")
-        tokenizer = T5Tokenizer.from_pretrained(model_path)
-        model = T5ForConditionalGeneration.from_pretrained(model_path)
-    elif "txt" in model_path:
-        print("Loading model from TXT format.")
-        tokenizer = T5Tokenizer.from_pretrained(model_path)
-        model = T5ForConditionalGeneration.from_pretrained(model_path)
-    else:
-        raise ValueError("Unsupported model format!")
-    
-    return tokenizer, model
+사용법:
+    python src/solve.py --model-dir model/fine_tuned_model
+"""
+import argparse
 
-# 모델 경로 설정
-model_path = "fine_tuned_model_txt"  # 또는 "fine_tuned_model(json)"
-tokenizer, model = load_model(model_path)
+from problems import PROBLEM_TYPES, is_correct, make_problem, new_rng
 
-def latex_to_readable_text(latex_str):
-    """LaTeX 문자열을 사람이 읽기 쉬운 형태로 변환"""
-    try:
-        expr = parse_latex(latex_str)
-        return pretty(expr, use_unicode=False)
-    except Exception:
-        return latex_str
+MENU = {'1': 'derivative', '2': 'indefinite', '3': 'definite'}
+NAMES = {'derivative': '미분', 'indefinite': '부정적분', 'definite': '정적분'}
+assert set(MENU.values()) == set(PROBLEM_TYPES)
 
-def solve_problem(problem_text):
-    input_ids = tokenizer.encode(f"문제: {problem_text}", return_tensors="pt")
-    
-    # 모델 사용하여 예측 생성
-    outputs = model.generate(
-        input_ids, max_length=256, num_beams=4,
-        early_stopping=True, no_repeat_ngram_size=2
-    )
-    generated_text = tokenizer.decode(outputs[0], skip_special_tokens=True)
-    
-    # LaTeX를 사람이 읽기 쉬운 형태로 변환
-    return latex_to_readable_text(generated_text)
-
-def generate_indefinite_integral():
-    coefficients = [random.randint(1, 100) for _ in range(1)]  # 1개의 계수
-    powers = [random.randint(1, 20) for _ in range(1)]  # 1개의 차수
-    problem = f"∫[{coefficients[0]}*x**{powers[0]}] dx"
-    return f"부정적분 문제: {problem}"
-
-def generate_definite_integral():
-    coefficients = [random.randint(1, 100) for _ in range(1)]  # 1개의 계수
-    powers = [random.randint(1, 20) for _ in range(1)]  # 1개의 차수
-    problem = f"∫[{coefficients[0]}*x**{powers[0]}] dx"  # 하한과 상한 없이 간단하게
-    return f"정적분 문제: {problem}"
-
-def generate_derivative():
-    coefficients = [random.randint(1, 100) for _ in range(1)]  # 1개의 계수
-    powers = [random.randint(1, 20) for _ in range(1)]  # 1개의 차수
-    problem = f"d/dx [{coefficients[0]}*x**{powers[0]}]"
-    return f"미분 문제: {problem}"
 
 def main():
-    problem_generators = {
-        "1": generate_indefinite_integral,
-        "2": generate_definite_integral,
-        "3": generate_derivative,
-    }
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--model-dir', default='model/fine_tuned_model')
+    args = parser.parse_args()
+
+    from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+    tokenizer = AutoTokenizer.from_pretrained(args.model_dir)
+    model = AutoModelForSeq2SeqLM.from_pretrained(args.model_dir)
+    rng = new_rng()
 
     while True:
-        print("\n문제 유형을 선택하세요:")
-        print("1: 부정적분 문제")
-        print("2: 정적분 문제")
-        print("3: 미분 문제")
-        print("q: 종료")
-
-        user_input = input("선택: ").strip()
-
-        if user_input.lower() == "q":
-            print("프로그램을 종료합니다.")
+        print('\n문제 유형: ' + ', '.join(f'{k}={NAMES[v]}' for k, v in MENU.items()) + ', q=종료')
+        choice = input('선택: ').strip().lower()
+        if choice == 'q':
             break
-        elif user_input in problem_generators:
-            problem_text = problem_generators[user_input]()
-            print("\n선택된 문제:\n", problem_text)
-            answer = solve_problem(problem_text)
-            print("\n모델의 풀이(자연어):\n", answer)
-        else:
-            print("잘못된 입력입니다. 다시 선택하세요.")
+        if choice not in MENU:
+            print('잘못된 입력입니다.')
+            continue
 
-if __name__ == "__main__":
+        # 학습 때와 똑같은 형식으로 문제를 만들어 넣음
+        # (예전 코드는 "문제: 부정적분 문제: ..."처럼 학습 때 없던 말을 붙여서 넣었음)
+        question, answer = make_problem(MENU[choice], rng)
+        inputs = tokenizer(question, return_tensors='pt')
+        output = model.generate(**inputs, max_new_tokens=128, num_beams=4)
+        prediction = tokenizer.decode(output[0], skip_special_tokens=True)
+
+        print(f'\n문제: {question}')
+        print(f'모델 답: {prediction}')
+        print(f'정답:   {answer}')
+        print('결과: ' + ('맞음' if is_correct(prediction, answer) else '틀림'))
+
+
+if __name__ == '__main__':
     main()
