@@ -5,10 +5,24 @@
 """
 import argparse
 
-from problems import PROBLEM_TYPES, is_correct, make_problem, new_rng
+from problems import PROBLEM_TYPES, answer_to_latex, is_correct, make_problem, new_rng, problem_to_latex
 
 MENU = {'1': 'derivative', '2': 'indefinite', '3': 'definite'}
 NAMES = {'derivative': '미분', 'indefinite': '부정적분', 'definite': '정적분'}
+
+
+def show(label, latex_text):
+    """주피터·Colab에서는 수식으로 렌더링하고, 터미널에서는 LaTeX 코드를 출력."""
+    try:
+        from IPython import get_ipython
+        from IPython.display import Math, display
+        if get_ipython() is not None:
+            print(label)
+            display(Math(latex_text))
+            return
+    except ImportError:
+        pass
+    print(f'{label} {latex_text}')
 assert set(MENU.values()) == set(PROBLEM_TYPES)
 
 
@@ -38,9 +52,10 @@ def main():
         output = model.generate(**inputs, max_new_tokens=128, num_beams=4)
         prediction = tokenizer.decode(output[0], skip_special_tokens=True)
 
-        print(f'\n문제: {question}')
-        print(f'모델 답: {prediction}')
-        print(f'정답:   {answer}')
+        print()
+        show('문제:', problem_to_latex(question))
+        show('모델 답:', answer_to_latex(prediction) or prediction)  # 수식이 아니면 그대로
+        show('정답:', answer_to_latex(answer))
         print('결과: ' + ('맞음' if is_correct(prediction, answer) else '틀림'))
 
 

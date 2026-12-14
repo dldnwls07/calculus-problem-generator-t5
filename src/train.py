@@ -9,7 +9,7 @@ import json
 import random
 from pathlib import Path
 
-from problems import is_correct
+from problems import answer_to_latex, is_correct, problem_to_latex
 
 
 def load_examples(data_dir):
@@ -131,20 +131,37 @@ def evaluate_accuracy(model, tokenizer, rows, args):
     model.eval()
     device = model.device
     correct, total = {}, {}
+    samples = []  # 사람이 눈으로 확인할 예시
     for start in range(0, len(rows), args.batch_size):
         batch = rows[start:start + args.batch_size]
         enc = tokenizer([r['input'] for r in batch], return_tensors='pt', padding=True).to(device)
         with torch.no_grad():
             out = model.generate(**enc, max_new_tokens=args.max_length, num_beams=1)
         for row, pred in zip(batch, tokenizer.batch_decode(out, skip_special_tokens=True)):
+            ok = is_correct(pred, row['target'])
             total[row['type']] = total.get(row['type'], 0) + 1
-            correct[row['type']] = correct.get(row['type'], 0) + is_correct(pred, row['target'])
+            correct[row['type']] = correct.get(row['type'], 0) + ok
+            if len(samples) < 30:
+                samples.append((row, pred, ok))
 
+    write_samples(Path(args.output_dir, 'samples.md'), samples)
     report = {t: correct[t] / total[t] for t in total}
     report['overall'] = sum(correct.values()) / sum(total.values())
     for name, acc in report.items():
         print(f'정답률 {name}: {acc:.1%}')
     return report
+
+
+def write_samples(path, samples):
+    """검증 문제 몇 개를 문제·모델 답·정답 표로 저장 (GitHub·노션에서 수식으로 보임)."""
+    lines = ['| 문제 | 모델 답 | 정답 | 결과 |', '|---|---|---|---|']
+    for row, pred, ok in samples:
+        pred_tex = answer_to_latex(pred)
+        pred_cell = f'${pred_tex}$' if pred_tex else f'`{pred}`'
+        lines.append(f'| ${problem_to_latex(row["input"])}$ | {pred_cell} | '
+                     f'${answer_to_latex(row["target"])}$ | {"O" if ok else "X"} |')
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    print(f'예시 저장: {path}')
 
 
 if __name__ == '__main__':

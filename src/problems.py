@@ -5,7 +5,7 @@ make_dataset.py(학습 데이터 만들기), train.py(정답률 평가), solve.p
 """
 import random
 
-from sympy import Integer, Poly, Symbol, simplify, sympify
+from sympy import Integer, Poly, Symbol, latex, simplify, sympify
 
 x = Symbol('x')
 
@@ -60,6 +60,61 @@ def is_correct(prediction, answer):
         return simplify(parse(prediction) - parse(answer)) == 0
     except Exception:  # 모델이 수식이 아닌 문자열을 낸 경우
         return False
+
+
+# ---- 사람이 보는 LaTeX 표기 ----
+# 모델은 T5 토크나이저가 읽을 수 있는 ASCII 형식(예: "integrate: 3*x**2")으로 학습하고,
+# 사람에게 보여 줄 때만 LaTeX(예: \int 3x^{2}\,dx)로 바꿉니다.
+# T5 토크나이저에는 { } \ 같은 LaTeX 문자가 없어서, LaTeX를 그대로 학습시키면 모델이 답을 쓸 수 없습니다.
+NAMES = {'derivative': '미분', 'indefinite': '부정적분', 'definite': '정적분'}
+
+
+def _expr_latex(text):
+    return latex(sympify(text, locals={'x': x}), order='lex')
+
+
+def _wrapped(text):
+    """항이 여러 개이거나 음수일 때만 괄호로 감쌈: 3x^2 → 3 x^{2}, 3x^2+1 → \\left(3 x^{2} + 1\\right)"""
+    expr = sympify(text, locals={'x': x})
+    body = latex(expr, order='lex')
+    return rf'\left({body}\right)' if expr.is_Add or body.startswith('-') else body
+
+
+def problem_to_latex(question):
+    """모델 입력 문장 → LaTeX 문제식. 예) 'derivative: 3*x**2' → '\\frac{d}{dx}\\left(3 x^{2}\\right)'"""
+    for problem_type, prefix in PREFIX.items():
+        head = f'{prefix}: '
+        if not question.startswith(head) or (problem_type == 'indefinite' and ' from ' in question):
+            continue
+        body = question[len(head):]
+        if problem_type == 'derivative':
+            return rf'\frac{{d}}{{dx}} {_wrapped(body)}'
+        if problem_type == 'indefinite':
+            return rf'\int {_wrapped(body)}\,dx'
+        expr, bounds = body.split(' from ')
+        a, b = bounds.split(' to ')
+        return rf'\int_{{{a}}}^{{{b}}} {_wrapped(expr)}\,dx'
+    raise ValueError(f'알 수 없는 문제 형식: {question}')
+
+
+def answer_to_latex(answer):
+    """정답이나 모델 답(ASCII) → LaTeX. 수식으로 못 읽으면 None."""
+    has_c = answer.rstrip().endswith('+ C')
+    try:
+        expr = sympify(answer.replace('+ C', '').strip(), locals={'x': x})
+        if not expr.free_symbols <= {x}:  # x 말고 다른 글자가 섞이면 수식이 아닌 것으로 봄
+            return None
+        body = latex(expr, order='lex')
+    except Exception:
+        return None
+    return body + (' + C' if has_c else '')
+
+
+def problem_type_of(question):
+    for problem_type, prefix in PREFIX.items():
+        if question.startswith(prefix + ':'):
+            return problem_type
+    return None
 
 
 def new_rng(seed=None):

@@ -14,25 +14,35 @@ SymPy로 정답이 확실한 미분·적분 문제를 자동으로 만들고, �
 
 | 파일 | 하는 일 |
 |---|---|
-| `src/problems.py` | 문제 만들기와 채점(모델 답이 정답과 수학적으로 같은지 확인)을 모은 공통 모듈 |
-| `src/make_dataset.py` | 미분·부정적분·정적분 문제를 유형별로 정확히 N개(기본 1만 개)씩 중복 없이 만들어 `data/*.jsonl`로 저장 |
-| `src/train.py` | 90%로 T5를 파인튜닝하고, 나머지 10%를 모델이 직접 풀게 해서 유형별 정답률을 계산 |
-| `src/solve.py` | 학습된 모델에게 새 문제를 내고, 모델 답과 정답을 나란히 보여 주며 맞았는지 표시 |
+| `src/problems.py` | 문제 만들기, 채점(모델 답이 정답과 수학적으로 같은지 확인), LaTeX 변환을 모은 공통 모듈 |
+| `src/make_dataset.py` | 미분·부정적분·정적분 문제를 유형별로 정확히 N개(기본 1만 개)씩 중복 없이 만들어 `data/*.jsonl`로 저장하고, 사람이 보는 LaTeX 문제지(`problem_sheet.md`, `problem_sheet.tex`)도 만듦 |
+| `src/train.py` | 90%로 T5를 파인튜닝하고, 나머지 10%를 모델이 직접 풀게 해서 유형별 정답률과 예시 표(`samples.md`, LaTeX)를 저장 |
+| `src/solve.py` | 학습된 모델에게 새 문제를 내고, 문제·모델 답·정답을 LaTeX로 보여 주며 맞았는지 표시 (Colab에서는 수식으로 렌더링) |
 | `notebooks/original_colab_notebook.ipynb` | 2년 전 처음 버전을 Colab에서 실행한 기록 |
 
-문제 예시:
+문제 예시 (사람이 보는 LaTeX):
+
+| 문제 | 정답 |
+|---|---|
+| $\frac{d}{dx} \left(- 12 x^{4} - 5 x - 6\right)$ | $- 48 x^{3} - 5$ |
+| $\int \left(5 x^{4} - 18\right)\,dx$ | $x^{5} - 18 x + C$ |
+| $\int_{0}^{3} \left(- 14 x^{6}\right)\,dx$ | $-4374$ |
+
+모델이 실제로 읽고 쓰는 형식은 아래처럼 ASCII입니다. T5 토크나이저에는 `\`, `{`, `}` 같은 LaTeX 문자가 없어서, 학습은 이 형식으로 하고 사람에게 보여 줄 때만 LaTeX로 바꿉니다.
 
 ```
-derivative: -12*x**4 - 5*x - 6                 →  -48*x**3 - 5
-integrate: 16*x**3                             →  4*x**4 + C
-definite integral: 14*x**9 - 19*x**3 from -2 to 1  →  -27219/20
+derivative: -12*x**4 - 5*x - 6   →  -48*x**3 - 5
+integrate: 5*x**4 - 18           →  x**5 - 18*x + C
+definite integral: -14*x**6 from 0 to 3  →  -4374
 ```
+
+예시 문제지: [docs/sample_problem_sheet.md](docs/sample_problem_sheet.md) (GitHub에서 수식으로 보임), [docs/sample_problem_sheet.tex](docs/sample_problem_sheet.tex) (Overleaf에 올리면 PDF로 출력)
 
 ## 실행 방법
 
 ```bash
 pip install -r requirements.txt
-python src/make_dataset.py                              # data/ 에 문제 3만 개 생성 (몇십 초)
+python src/make_dataset.py                              # data/ 에 문제 3만 개 + 문제지 생성 (1분 정도)
 python src/train.py                                     # t5-small 학습 + 정답률 측정 (GPU 권장)
 python src/solve.py --model-dir model/fine_tuned_model  # 직접 문제 내 보기
 ```
@@ -60,6 +70,10 @@ Colab에서는 런타임을 GPU로 바꾸고 저장소를 내려받은 뒤 같�
 - `ax^n` 한 항뿐이던 문제를 1~3개 항의 다항식으로 넓혔습니다.
 - 1만 번 만든 뒤 중복을 버려서 1만 개보다 적게 나오던 것을, 중복 없이 정확히 원하는 개수가 될 때까지 만들도록 바꿨습니다. `--seed`로 같은 데이터를 다시 만들 수 있습니다.
 - 일반 미적분 함수 대신 다항식 전용 연산(`Poly`)을 써서 생성이 약 5배 빨라졌습니다(6,000문제 21초 → 4초). 정답 6,000개를 일반 `diff`/`integrate` 결과와 대조해 모두 같음을 확인했습니다.
+
+**사람이 보기 편하게**
+- 문제와 정답을 LaTeX로도 저장하고, 문제지(마크다운·LaTeX)를 자동으로 만듭니다. 마크다운은 GitHub·노션·옵시디언에서 바로 수식으로 보이고, `.tex`는 PDF로 뽑을 수 있습니다.
+- 모델 답도 LaTeX로 바꿔서 정답과 나란히 보여 줍니다. 모델이 수식이 아닌 엉뚱한 글자를 내면 그대로 보여 줘서 틀린 걸 알 수 있습니다.
 
 **효율과 평가**
 - 기본 모델을 `t5-large`(약 7억 파라미터)에서 `t5-small`(약 6천만)으로 바꿨습니다. 짧은 수식 변환이라 작은 모델로 충분하고, 학습 시간과 GPU 메모리가 크게 줄어듭니다.
