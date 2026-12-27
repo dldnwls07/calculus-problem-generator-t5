@@ -47,7 +47,7 @@ uv pip install --python .venv/bin/python 'accelerate>=1.1.0'   # requirements.tx
 - 같은 `--seed`면 같은 데이터가 나와야 합니다(난수는 `new_rng`로 전달).
 
 ## 건드리면 안 되는 것
-- `notebooks/`: 처음 버전의 기록입니다. 개선 코드를 옮겨 넣지 않습니다(개인 정보 정리는 소유자 확인 후 별도 작업).
+- `notebooks/`: 처음 버전의 기록입니다. 개선 코드를 옮겨 넣지 않습니다(메타데이터 정리는 소유자 확인 후 별도 작업).
 - `docs/sample_problem_sheet.*`: 손으로 고치지 않습니다. 형식이 바뀌면 `--count 1000`으로 다시 만들어 복사합니다.
 - `data/`, `model/`, `results/`, 모델 가중치, `.env`: 커밋하지 않습니다.
 - 학습, 모델 다운로드, 유료 API 호출은 사용자가 요청할 때만 합니다.
@@ -59,8 +59,8 @@ uv pip install --python .venv/bin/python 'accelerate>=1.1.0'   # requirements.tx
 4. `requirements.txt`에 `accelerate`가 없어 README 설치만으로는 `Seq2SeqTrainingArguments`에서 `ImportError`가 납니다. 버전 상한도 없습니다.
 5. 모델 폴더가 없으면 `solve.py`가 Hugging Face 저장소 이름으로 해석해 접속 오류를 냅니다.
 6. 평가는 `num_beams=1`, `solve.py`는 4라서 정답률과 시연 결과가 다를 수 있습니다. 토큰 길이 검사는 학습 문제 200개만 보고 정답 제한과만 비교합니다.
-7. 중복: `NAMES`(`problems.py`, `solve.py`), 풀이 계산 두 벌(`solution_steps`, `steps_to_latex`).
-8. 학습 결과(정답률, 로그, 예시)가 저장소에 없습니다. 노트북은 셀 8개 중 2개만 실행 기록이 있고, 메타데이터에 계정 식별 정보가 남아 있습니다.
+7. 중복: `NAMES`(`problems.py`, `solve.py`), 풀이 계산 두 벌(`solution_steps`, `steps_to_latex`), 정적분 `F(b)-F(a)` 계산 세 곳(`make_problem`, `solution_steps`, `steps_to_latex`), JSONL 쓰기 두 곳(`make_dataset.py`의 `main`).
+8. 학습 결과(정답률, 로그, 예시)가 저장소에 없습니다. 노트북은 셀 8개 중 2개만 실행 기록이 있습니다.
 
 ## 작업 규칙
 
