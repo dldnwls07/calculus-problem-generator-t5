@@ -24,3 +24,7 @@ venv/
 # 환경 변수·비밀키
 .env
 *.env
+
+# 작업용 워크트리, graphify 지식그래프
+.worktrees/
+graphify-out/
