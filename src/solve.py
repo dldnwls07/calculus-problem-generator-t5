@@ -9,11 +9,11 @@ import argparse
 import json
 from pathlib import Path
 
-from problems import (DISTRIBUTIONS, PROBLEM_TYPES, answer_to_latex, extract_answer, from_model_text,
-                      is_correct, make_problem, new_rng, problem_to_latex, steps_to_latex, to_model_text)
+from problems import (DEFAULT_NUM_BEAMS, DISTRIBUTIONS, NAMES, PROBLEM_TYPES, answer_to_latex,
+                      extract_answer, from_model_text, is_correct, make_problem, new_rng,
+                      problem_to_latex, steps_to_latex, to_model_text)
 
 MENU = {'1': 'derivative', '2': 'indefinite', '3': 'definite'}
-NAMES = {'derivative': '미분', 'indefinite': '부정적분', 'definite': '정적분'}
 
 
 def show(label, latex_text):
@@ -33,21 +33,65 @@ def show(label, latex_text):
 assert set(MENU.values()) == set(PROBLEM_TYPES)
 
 
-def main():
+def validate_model_dir(model_dir):
+    """로컬 모델 폴더 존재 여부와 기본 구성을 확인해 허브 조회로 넘어가지 않게 합니다."""
+    path = Path(model_dir)
+    if not path.exists():
+        raise SystemExit(
+            f'오류: 모델 폴더를 찾을 수 없습니다: {path}\n'
+            '먼저 python src/train.py 로 모델을 학습하거나, --model-dir 로 학습된 로컬 모델 폴더를 지정해 주세요.'
+        )
+    if not path.is_dir():
+        raise SystemExit(
+            f'오류: --model-dir 경로가 폴더가 아닙니다: {path}\n'
+            '학습된 모델이 저장된 로컬 폴더를 지정해 주세요.'
+        )
+    if not (path / 'config.json').is_file():
+        raise SystemExit(
+            f'오류: 모델 폴더에 config.json이 없어 학습된 모델이 아닙니다: {path}\n'
+            '먼저 python src/train.py 로 모델을 학습해 주세요.'
+        )
+    return path
+
+
+def load_format(model_dir):
+    """모델 폴더의 format.json을 읽어 기본 설정과 병합해 돌려줍니다."""
+    defaults = {
+        'steps': False,
+        'split_digits': False,
+        'max_target_length': 128,
+        'num_beams': DEFAULT_NUM_BEAMS,
+    }
+    fmt_path = Path(model_dir) / 'format.json'
+    if fmt_path.exists():
+        defaults.update(json.loads(fmt_path.read_text(encoding='utf-8')))
+    return defaults
+
+
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--model-dir', default='model/fine_tuned_model')
     parser.add_argument('--dist', default='in', choices=sorted(DISTRIBUTIONS),
                         help='in=학습과 같은 범위, ood_coef/ood_degree=학습 때 안 본 범위')
-    args = parser.parse_args()
+    parser.add_argument('--num-beams', type=int, default=None,
+                        help=f'생성 빔 수 (미지정 시 format.json 또는 기본값 {DEFAULT_NUM_BEAMS})')
+    args = parser.parse_args(argv)
+    if args.num_beams is not None and args.num_beams < 1:
+        parser.error('--num-beams는 1 이상이어야 합니다.')
+    return args
 
-    # train.py가 저장한 학습 형식(풀이 과정 여부, 자릿수 쪼개기 여부)을 그대로 따름
-    fmt_path = Path(args.model_dir) / 'format.json'
-    fmt = json.loads(fmt_path.read_text(encoding='utf-8')) if fmt_path.exists() else \
-        {'steps': False, 'split_digits': False, 'max_target_length': 128}
+
+def main():
+    args = parse_args()
+    model_dir = validate_model_dir(args.model_dir)
+
+    # train.py가 저장한 학습 형식(풀이 과정 여부, 자릿수 쪼개기 여부, 빔 수)을 그대로 따름
+    fmt = load_format(model_dir)
+    num_beams = args.num_beams if args.num_beams is not None else fmt.get('num_beams', DEFAULT_NUM_BEAMS)
 
     from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
-    tokenizer = AutoTokenizer.from_pretrained(args.model_dir)
-    model = AutoModelForSeq2SeqLM.from_pretrained(args.model_dir)
+    tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
+    model = AutoModelForSeq2SeqLM.from_pretrained(model_dir, local_files_only=True)
     rng = new_rng()
 
     while True:
@@ -63,7 +107,7 @@ def main():
         # (예전 코드는 "문제: 부정적분 문제: ..."처럼 학습 때 없던 말을 붙여서 넣었음)
         question, answer = make_problem(MENU[choice], rng, dist=args.dist)
         inputs = tokenizer(to_model_text(question, fmt['split_digits']), return_tensors='pt')
-        output = model.generate(**inputs, max_new_tokens=fmt['max_target_length'], num_beams=4)
+        output = model.generate(**inputs, max_new_tokens=fmt['max_target_length'], num_beams=num_beams)
         prediction = from_model_text(tokenizer.decode(output[0], skip_special_tokens=True), fmt['split_digits'])
 
         print()
@@ -76,7 +120,7 @@ def main():
         print('정답 풀이:')
         for line in steps_to_latex(question):
             show('', line)
-        print('결과: ' + ('맞음' if is_correct(prediction, answer) else '틀림'))
+        print('결과: ' + ('맞음' if is_correct(prediction, answer, problem_type=MENU[choice]) else '틀림'))
 
 
 if __name__ == '__main__':
