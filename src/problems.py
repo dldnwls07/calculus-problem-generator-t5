@@ -13,7 +13,7 @@ import re
 
 from sympy import Integer, Poly, Rational, latex
 
-from safe_expr import (extract_answer, is_correct, parse_safe_expr, split_constant_of_integration, x)
+from safe_expr import (extract_answer, is_safe_equal, parse_safe_expr, split_constant_of_integration, x)
 
 # 모델 입력 앞에 붙이는 작업 이름 (T5는 "작업: 입력" 형식으로 배우는 모델)
 # ∫ 같은 기호나 한글은 T5 영어 토크나이저가 제대로 쪼개지 못하므로 영어·ASCII로만 씀
@@ -24,7 +24,9 @@ PREFIX = {
 }
 PROBLEM_TYPES = tuple(PREFIX)
 NAMES = {'derivative': '미분', 'indefinite': '부정적분', 'definite': '정적분'}
+# 진입점 간 import 금지 규칙에 따라 train.py와 solve.py가 공유하는 기본 생성 빔 수
 DEFAULT_NUM_BEAMS = 1
+_INT_PATTERN = re.compile(r'-?\d+')
 
 # ---- 문제 범위 ----
 # 학습(in): 계수 절댓값 1~20, 차수 0~10
@@ -97,6 +99,8 @@ def parse_question(question):
                 if len(bound_parts) != 2:
                     raise ValueError(f'알 수 없는 적분 구간 형식: {question}')
                 a, b = bound_parts
+                if not (_INT_PATTERN.fullmatch(a) and _INT_PATTERN.fullmatch(b)):
+                    raise ValueError(f'알 수 없는 적분 구간 정수: {question}')
                 return problem_type, parse_safe_expr(expr), int(a), int(b)
             return problem_type, parse_safe_expr(body), None, None
     raise ValueError(f'알 수 없는 문제 형식: {question}')
@@ -144,8 +148,8 @@ def solution_steps(question):
         answer = str(Poly(expr, x).diff(x).as_expr())
     else:
         steps = [_step_integral(c, n) for c, n in terms]
-        antiderivative = Poly(expr, x).integrate(x)
         if problem_type == 'indefinite':
+            antiderivative = Poly(expr, x).integrate(x)
             answer = f'{antiderivative.as_expr()} + C'
         else:
             antiderivative, fb, fa, value = _definite_integral(expr, a, b)
@@ -175,6 +179,19 @@ def to_model_text(text, digits):
 
 def from_model_text(text, digits):
     return join_digits(text) if digits else text
+
+
+# ---- 채점 ----
+def is_correct(prediction, answer, problem_type=None):
+    """모델 답이 정답과 수학적으로 같고 적분상수 규칙을 지키는지 확인합니다.
+
+    prediction에 풀이 과정이 섞여 있으면 마지막 'answer:' 뒤만 봅니다.
+    problem_type이 지정되면 부정적분('indefinite')에만 '+ C'를 필수로 요구합니다.
+    """
+    if problem_type is not None and problem_type not in PROBLEM_TYPES:
+        raise ValueError(f'모르는 문제 유형: {problem_type}')
+    require_constant = (problem_type == 'indefinite') if problem_type is not None else None
+    return is_safe_equal(prediction, answer, require_constant=require_constant)
 
 
 # ---- 사람이 보는 LaTeX 표기 ----

@@ -111,6 +111,8 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.num_beams < 1:
         parser.error('--num-beams는 1 이상이어야 합니다.')
+    if args.eval_samples < 0:
+        parser.error('--eval-samples는 0 이상이어야 합니다.')
     if args.max_target_length is None:
         args.max_target_length = 320 if args.steps else 128
     return args

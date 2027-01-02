@@ -35,6 +35,8 @@ assert set(MENU.values()) == set(PROBLEM_TYPES)
 
 def validate_model_dir(model_dir):
     """로컬 모델 폴더 존재 여부와 기본 구성을 확인해 허브 조회로 넘어가지 않게 합니다."""
+    if not isinstance(model_dir, (str, Path)) or not str(model_dir).strip():
+        raise SystemExit('오류: --model-dir 경로가 비어 있습니다. 학습된 로컬 모델 폴더를 지정해 주세요.')
     path = Path(model_dir)
     if not path.exists():
         raise SystemExit(
@@ -55,7 +57,7 @@ def validate_model_dir(model_dir):
 
 
 def load_format(model_dir):
-    """모델 폴더의 format.json을 읽어 기본 설정과 병합해 돌려줍니다."""
+    """모델 폴더의 format.json을 읽어 검증한 뒤 기본 설정과 병합해 돌려줍니다."""
     defaults = {
         'steps': False,
         'split_digits': False,
@@ -63,8 +65,23 @@ def load_format(model_dir):
         'num_beams': DEFAULT_NUM_BEAMS,
     }
     fmt_path = Path(model_dir) / 'format.json'
-    if fmt_path.exists():
-        defaults.update(json.loads(fmt_path.read_text(encoding='utf-8')))
+    if not fmt_path.is_file():
+        return defaults
+    try:
+        loaded = json.loads(fmt_path.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f'오류: format.json을 읽을 수 없습니다: {fmt_path}\n({exc})')
+    if not isinstance(loaded, dict):
+        raise SystemExit(f'오류: format.json 형식이 올바르지 않습니다(JSON 객체 필요): {fmt_path}')
+    for key in ('steps', 'split_digits'):
+        if key in loaded and not isinstance(loaded[key], bool):
+            raise SystemExit(f'오류: format.json의 {key} 값은 불리언이어야 합니다: {fmt_path}')
+    for key in ('max_target_length', 'num_beams'):
+        if key in loaded:
+            value = loaded[key]
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise SystemExit(f'오류: format.json의 {key} 값은 1 이상의 정수여야 합니다: {fmt_path}')
+    defaults.update(loaded)
     return defaults
 
 
@@ -90,8 +107,13 @@ def main():
     num_beams = args.num_beams if args.num_beams is not None else fmt.get('num_beams', DEFAULT_NUM_BEAMS)
 
     from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
-    tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
-    model = AutoModelForSeq2SeqLM.from_pretrained(model_dir, local_files_only=True)
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
+        model = AutoModelForSeq2SeqLM.from_pretrained(model_dir, local_files_only=True)
+    except OSError as exc:
+        raise SystemExit(
+            f'오류: 로컬 모델 폴더에서 모델 또는 토크나이저를 불러올 수 없습니다: {model_dir}\n({exc})'
+        )
     rng = new_rng()
 
     while True:
