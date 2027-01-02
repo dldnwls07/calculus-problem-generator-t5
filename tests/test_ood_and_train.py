@@ -118,9 +118,11 @@ def test_tiny_t5_training_args_and_accuracy_report(tmp_path, offline_tokenizer, 
     ])
     assert int(batch['labels'][0, -1]) == -100
 
+    tiny_eval = [{'input_ids': [3, 4, 1], 'labels': [5, 1]}]
     trainer = Seq2SeqTrainer(
         model=tiny_t5_model,
         args=training_args,
+        eval_dataset=tiny_eval,
         data_collator=collator,
         processing_class=offline_tokenizer,
     )
