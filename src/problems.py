@@ -11,9 +11,9 @@ make_dataset.py(학습 데이터 만들기), train.py(학습·정답률 평가),
 import random
 import re
 
-from sympy import Integer, Poly, Rational, Symbol, latex, simplify, sympify
+from sympy import Integer, Poly, Rational, latex
 
-x = Symbol('x')
+from safe_expr import (extract_answer, is_correct, parse_safe_expr, split_constant_of_integration, x)
 
 # 모델 입력 앞에 붙이는 작업 이름 (T5는 "작업: 입력" 형식으로 배우는 모델)
 # ∫ 같은 기호나 한글은 T5 영어 토크나이저가 제대로 쪼개지 못하므로 영어·ASCII로만 씀
@@ -24,6 +24,7 @@ PREFIX = {
 }
 PROBLEM_TYPES = tuple(PREFIX)
 NAMES = {'derivative': '미분', 'indefinite': '부정적분', 'definite': '정적분'}
+DEFAULT_NUM_BEAMS = 1
 
 # ---- 문제 범위 ----
 # 학습(in): 계수 절댓값 1~20, 차수 0~10
@@ -55,6 +56,14 @@ def random_polynomial(rng, dist='in', max_terms=3):
     return expr
 
 
+def _definite_integral(expr, a, b):
+    """정적분의 부정적분 다항식과 F(b), F(a), F(b)-F(a)를 계산합니다."""
+    poly = expr if isinstance(expr, Poly) else Poly(expr, x)
+    antiderivative = poly.integrate(x)
+    fb, fa = antiderivative.eval(b), antiderivative.eval(a)
+    return antiderivative, fb, fa, fb - fa
+
+
 def make_problem(problem_type, rng, dist='in'):
     """(문제 문장, 정답 문자열)을 돌려줍니다."""
     poly = random_polynomial(rng, dist)
@@ -68,9 +77,8 @@ def make_problem(problem_type, rng, dist='in'):
         # 예전 코드의 "정적분"은 구간이 없어서 부정적분과 똑같았음 → 실제 구간을 넣음
         a = rng.randint(-3, 2)
         b = rng.randint(a + 1, 3)
-        antiderivative = p.integrate(x)
-        return (f'{PREFIX[problem_type]}: {poly} from {a} to {b}',
-                str(antiderivative.eval(b) - antiderivative.eval(a)))
+        _, _, _, value = _definite_integral(p, a, b)
+        return f'{PREFIX[problem_type]}: {poly} from {a} to {b}', str(value)
     raise ValueError(f'모르는 문제 유형: {problem_type}')
 
 
@@ -81,10 +89,16 @@ def parse_question(question):
         if question.startswith(head):
             body = question[len(head):]
             if problem_type == 'definite':
-                expr, bounds = body.split(' from ')
-                a, b = bounds.split(' to ')
-                return problem_type, sympify(expr, locals={'x': x}), int(a), int(b)
-            return problem_type, sympify(body, locals={'x': x}), None, None
+                parts = body.split(' from ')
+                if len(parts) != 2:
+                    raise ValueError(f'알 수 없는 정적분 형식: {question}')
+                expr, bounds = parts
+                bound_parts = bounds.split(' to ')
+                if len(bound_parts) != 2:
+                    raise ValueError(f'알 수 없는 적분 구간 형식: {question}')
+                a, b = bound_parts
+                return problem_type, parse_safe_expr(expr), int(a), int(b)
+            return problem_type, parse_safe_expr(body), None, None
     raise ValueError(f'알 수 없는 문제 형식: {question}')
 
 
@@ -134,15 +148,10 @@ def solution_steps(question):
         if problem_type == 'indefinite':
             answer = f'{antiderivative.as_expr()} + C'
         else:
-            fb, fa = antiderivative.eval(b), antiderivative.eval(a)
+            antiderivative, fb, fa, value = _definite_integral(expr, a, b)
             steps += [f'F(x) = {antiderivative.as_expr()}', f'F({b}) = {fb}', f'F({a}) = {fa}']
-            answer = str(fb - fa)
+            answer = str(value)
     return ' ; '.join(steps + [f'answer: {answer}'])
-
-
-def extract_answer(model_output):
-    """풀이 과정이 섞인 모델 출력에서 최종 답만 꺼냄. 'answer:'가 없으면 전체를 답으로 봄."""
-    return model_output.rsplit('answer:', 1)[-1].strip()
 
 
 # ---- 숫자 자릿수 쪼개기 ----
@@ -166,19 +175,6 @@ def to_model_text(text, digits):
 
 def from_model_text(text, digits):
     return join_digits(text) if digits else text
-
-
-# ---- 채점 ----
-def is_correct(prediction, answer):
-    """모델 답이 정답과 수학적으로 같은지 SymPy로 확인 (항 순서가 달라도 정답 처리).
-    prediction에 풀이 과정이 섞여 있으면 'answer:' 뒤만 봄."""
-    def parse(text):
-        text = extract_answer(text).replace('+ C', '').strip()
-        return sympify(text, locals={'x': x})
-    try:
-        return simplify(parse(prediction) - parse(answer)) == 0
-    except Exception:  # 모델이 수식이 아닌 문자열을 낸 경우
-        return False
 
 
 # ---- 사람이 보는 LaTeX 표기 ----
@@ -206,16 +202,14 @@ def problem_to_latex(question):
 
 def answer_to_latex(answer):
     """정답이나 모델 답(ASCII) → LaTeX. 수식으로 못 읽으면 None."""
-    answer = extract_answer(answer)
-    has_c = answer.rstrip().endswith('+ C')
     try:
-        expr = sympify(answer.replace('+ C', '').strip(), locals={'x': x})
-        if not expr.free_symbols <= {x}:  # x 말고 다른 글자가 섞이면 수식이 아닌 것으로 봄
-            return None
-        body = _tex(expr)
-    except Exception:
+        raw = extract_answer(answer)
+        body, has_c = split_constant_of_integration(raw)
+        expr = parse_safe_expr(body)
+        tex = _tex(expr)
+    except ValueError:
         return None
-    return body + (' + C' if has_c else '')
+    return tex + (' + C' if has_c else '')
 
 
 def steps_to_latex(question):
@@ -237,10 +231,9 @@ def steps_to_latex(question):
             lines.append(rf'\int {_wrapped(term)}\,dx = \frac{{{coef}}}{{{n + 1}}} {_tex(x**(n + 1))}'
                          rf' = {_tex(result)}')
     if problem_type == 'definite':
-        antiderivative = Poly(expr, x).integrate(x)
-        fb, fa = antiderivative.eval(b), antiderivative.eval(a)
+        antiderivative, fb, fa, value = _definite_integral(expr, a, b)
         lines.append(rf'F(x) = {_tex(antiderivative.as_expr())}')
-        lines.append(rf'F({b}) - F({a}) = {_tex(fb)} - {_wrapped(fa)} = {_tex(fb - fa)}')
+        lines.append(rf'F({b}) - F({a}) = {_tex(fb)} - {_wrapped(fa)} = {_tex(value)}')
     return lines
 
 
