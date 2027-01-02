@@ -17,14 +17,14 @@ SymPy로 정답이 확실한 다항식 미분·부정적분·정적분 문제를
 | `docs/sample_problem_sheet.{md,tex}` | `make_dataset.py --count 1000`이 만든 예시 문제지 |
 | `notebooks/original_colab_notebook.ipynb` | 처음 버전 Colab 노트북 (기록용) |
 
-의존 방향은 진입점 3개 → `problems.py` → `safe_expr.py` 한 방향입니다. 진입점끼리는 import하지 않고, `problems.py`·`safe_expr.py`는 진입점이나 torch·transformers·datasets를 import하지 않습니다. 무거운 라이브러리는 진입점 함수 안에서 지연 import합니다. `src/`는 패키지가 아니며 `python src/<파일>.py`로 실행해 `from problems import ...`가 동작합니다.
+의존 방향은 진입점 3개 → `problems.py` → `safe_expr.py` 한 방향입니다. 진입점끼리는 import하지 않고, `problems.py`·`safe_expr.py`는 진입점이나 torch·transformers·accelerate·datasets를 import하지 않습니다. 무거운 라이브러리는 진입점 함수 안에서 지연 import합니다. `src/`는 패키지가 아니며 `python src/<파일>.py`로 실행해 `from problems import ...`가 동작합니다.
 
 ## 명령 (저장소 루트에서)
 
 ### 실행해 확인함 (2027-01-02, macOS arm64, Python 3.12.13, sympy 1.14.0, transformers 5.27.1, accelerate 1.16.0, datasets 5.2.0, torch 2.16.0, sentencepiece 0.2.3, pytest 9.2.0)
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev.txt
+uv pip install --python .venv/bin/python -r requirements-dev.txt
 .venv/bin/python -m compileall -q src tests                                 # 문법 검사
 .venv/bin/pytest -q                                                          # 오프라인 전체 테스트
 bash -n .githooks/pre-push && ./.githooks/pre-push                           # 로컬 훅 직접 검증
@@ -60,7 +60,7 @@ bash -n .githooks/pre-push && ./.githooks/pre-push                           # �
 
 ## 알려진 문제
 1. 실제 GPU 학습 결과(`accuracy.json`, 로그, `samples.md`)와 실제 `t5-small` 토크나이저 검증이 저장소에 없습니다. README의 "약 5배 빨라짐"도 현 환경에서 재측정하지 않았습니다.
-2. 노트북 첫 커밋(`fa30191`)에 남은 메타데이터 이력 처리 여부는 소유자 결정 대기 중입니다(현재 `main`의 노트북 파일에는 `displayName`·`userId` 0건).
+2. 노트북 이전 커밋 이력 정리 여부는 소유자 결정 대기 중입니다(현재 `main`의 노트북 파일에는 개인 식별 메타데이터 0건).
 3. 의도적으로 유지한 소규모 중복: 풀이 계산 두 벌(`solution_steps`, `steps_to_latex`), JSONL 쓰기 두 곳(`make_dataset.py`의 `main`).
 
 ## 작업 규칙
@@ -81,12 +81,12 @@ bash -n .githooks/pre-push && ./.githooks/pre-push                           # �
 
 ## 이 프로젝트에 적용할 때
 - **1·7·9**: 워크트리는 `.worktrees/<이름>`, 기본 브랜치는 `main`, 원격은 `origin`(이미 있음).
-- **2**: 안쪽 계층은 `src/safe_expr.py` → `src/problems.py`, 바깥 계층(입출력·프레임워크)은 `make_dataset.py`·`train.py`·`solve.py`.
+- **2**: 바깥 계층(`make_dataset.py`·`train.py`·`solve.py`) → `src/problems.py` → `src/safe_expr.py` 단방향 의존을 유지합니다.
 - **3**: 문제 형식·범위·유형 이름·기본 빔 수는 `problems.py`의 것을 import합니다(남은 의도적 중복은 알려진 문제 3).
 - **4**: 모든 `src/*.py`·`tests/*.py`는 600줄 이하이며 `tests/test_repo_guards.py`가 검사합니다.
 - **5**: 삼각·지수·로그 함수 같은 문제 범위 확장은 새 기능이므로 보고만 합니다.
 - **6**: `tests/` 오프라인 스위트와 `.githooks/pre-push`(활성화: `git config core.hooksPath .githooks`)가 핵심 규칙·600줄·보안·메타데이터·워크플로 금지를 강제합니다.
-- **8**: "전체 CI"는 로컬에서 `compileall` → `pytest -q` → `bash -n .githooks/pre-push && ./.githooks/pre-push` → `make_dataset.py --count 200 --ood-count 50 --out-dir <임시 폴더>` → `train.py --help` → `solve.py --help`입니다. 배포 설정이 없어 배포 단계는 해당 없습니다.
+- **8**: "전체 CI"는 로컬에서 `bash -n .githooks/pre-push && ./.githooks/pre-push`(`compileall`·`pytest`·노트북 검사·워크플로 금지 포함) → `make_dataset.py --count 200 --ood-count 50 --out-dir <임시 폴더>` → `train.py --help` → `solve.py --help`입니다. 배포 설정이 없어 배포 단계는 해당 없습니다.
 - **10**: `safe_expr.py`·`problems.py` 변경은 세 진입점에 영향을 주므로 먼저 끝내고, 진입점별 작업만 병렬로 나눕니다.
 - **11**: graphify는 `graphify extract . --code-only`(API 키 불필요, 노트북은 제외됨)로 만들고 이후 `graphify update .`. 화면이 없어 hallmark·Impeccable·unslop은 해당 없습니다. 모델 출력 채점·모델 로딩을 바꿀 때는 `cloudflare/security-audit-skill`이 맞습니다.
 - **12**: `.github/`와 워크플로가 없습니다. 추가하지 말고 `.githooks/pre-push`와 `tests/test_repo_guards.py`로 검사합니다.

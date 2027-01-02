@@ -8,21 +8,22 @@ import problems
 import train
 
 
-def _write_ood_fixture(base_dir, per_type=20):
+def _write_ood_fixture(base_dir, counts_by_type):
     ood_dir = base_dir / 'ood'
     ood_dir.mkdir()
+    rng = problems.new_rng(11)
     for dist in ('ood_coef', 'ood_degree'):
         for problem_type in problems.PROBLEM_TYPES:
-            rows = [
-                {
+            rows = []
+            for _ in range(counts_by_type[problem_type]):
+                question, answer = problems.make_problem(problem_type, rng, dist)
+                rows.append({
                     'type': problem_type,
                     'dist': dist,
-                    'input': f'derivative: {i + 1}*x',
-                    'target': str(i + 1),
-                    'steps': f'd({i + 1}*x) = {i + 1} ; answer: {i + 1}',
-                }
-                for i in range(per_type)
-            ]
+                    'input': question,
+                    'target': answer,
+                    'steps': problems.solution_steps(question),
+                })
             (ood_dir / f'{dist}_{problem_type}.jsonl').write_text(
                 '\n'.join(json.dumps(r) for r in rows),
                 encoding='utf-8',
@@ -30,19 +31,32 @@ def _write_ood_fixture(base_dir, per_type=20):
 
 
 def test_load_ood_is_balanced_and_deterministic(tmp_path):
-    _write_ood_fixture(tmp_path, per_type=20)
+    _write_ood_fixture(tmp_path, {t: 20 for t in problems.PROBLEM_TYPES})
     first = train.load_ood(tmp_path, seed=42)
     second = train.load_ood(tmp_path, seed=42)
     other = train.load_ood(tmp_path, seed=99)
+    limited_15 = train.load_ood(tmp_path, seed=42, eval_samples=15)
+    limited_10 = train.load_ood(tmp_path, seed=42, eval_samples=10)
 
     assert first == second
     for dist in ('ood_coef', 'ood_degree'):
-        c15 = Counter(r['type'] for r in first[dist][:15])
-        c10 = Counter(r['type'] for r in first[dist][:10])
+        assert limited_15[dist] == first[dist][:15]
+        assert limited_10[dist] == first[dist][:10]
+        c15 = Counter(r['type'] for r in limited_15[dist])
+        c10 = Counter(r['type'] for r in limited_10[dist])
         assert c15 == {'derivative': 5, 'indefinite': 5, 'definite': 5}
         assert max(c10.values()) - min(c10.values()) <= 1
         assert [r['input'] for r in first[dist]] != [r['input'] for r in other[dist]]
         assert Counter(r['type'] for r in other[dist][:15]) == {'derivative': 5, 'indefinite': 5, 'definite': 5}
+
+
+def test_load_ood_handles_imbalanced_buckets(tmp_path):
+    _write_ood_fixture(tmp_path, {'derivative': 2, 'indefinite': 10, 'definite': 10})
+    sampled = train.load_ood(tmp_path, seed=42, eval_samples=12)
+    for dist in ('ood_coef', 'ood_degree'):
+        counts = Counter(r['type'] for r in sampled[dist])
+        assert len(sampled[dist]) == 12
+        assert counts == {'derivative': 2, 'indefinite': 5, 'definite': 5}
 
 
 def test_check_tokenizer_scans_all_rows_and_both_limits(offline_tokenizer):
@@ -58,9 +72,9 @@ def test_check_tokenizer_scans_all_rows_and_both_limits(offline_tokenizer):
 
     summary = train.check_tokenizer(offline_tokenizer, rows, fmt, args, batch_size=64)
     assert summary['checked'] == 250
-    assert summary['source_overflow'] >= 1
-    assert summary['target_overflow'] >= 1
-    assert summary['unk_count'] >= 1
+    assert summary['source_overflow'] == 1
+    assert summary['target_overflow'] == 1
+    assert summary['unk_count'] == 1
 
 
 def test_train_parse_args_validates_bounds():
@@ -85,8 +99,13 @@ def test_tiny_t5_training_args_and_accuracy_report(tmp_path, offline_tokenizer, 
 
     training_args = Seq2SeqTrainingArguments(
         output_dir=str(tmp_path / 'results'),
-        eval_strategy='no',
-        save_strategy='no',
+        eval_strategy='epoch',
+        save_strategy='epoch',
+        logging_strategy='epoch',
+        save_total_limit=2,
+        load_best_model_at_end=True,
+        metric_for_best_model='eval_loss',
+        fp16=False,
         report_to='none',
         per_device_train_batch_size=2,
         per_device_eval_batch_size=2,
@@ -105,7 +124,9 @@ def test_tiny_t5_training_args_and_accuracy_report(tmp_path, offline_tokenizer, 
         data_collator=collator,
         processing_class=offline_tokenizer,
     )
-    assert trainer is not None
+    assert trainer.args.load_best_model_at_end is True
+    assert trainer.args.eval_strategy.value == 'epoch'
+    assert trainer.args.save_strategy.value == 'epoch'
 
     rng = problems.new_rng(7)
     rows = []
@@ -135,8 +156,15 @@ def test_tiny_t5_training_args_and_accuracy_report(tmp_path, offline_tokenizer, 
 
     train.print_report({'ood_coef': report})
     output = capsys.readouterr().out
-    assert '[0/4]' in output or '/4]' in output
+    assert f'[{report["counts"]["overall"]["correct"]}/12]' in output
+    for problem_type in problems.PROBLEM_TYPES:
+        assert f'[{report["counts"][problem_type]["correct"]}/4]' in output
 
     samples_path = tmp_path / 'samples.md'
     train.write_samples(samples_path, [('ood_coef', *s) for s in samples[:3]])
-    assert samples_path.is_file()
+    lines = samples_path.read_text(encoding='utf-8').splitlines()
+    assert lines[0] == '| 세트 | 문제 | 모델 답 | 정답 | 결과 |'
+    assert lines[1] == '|---|---|---|---|---|'
+    assert len(lines) == 5
+    for row_line in lines[2:]:
+        assert row_line.endswith('| O |') or row_line.endswith('| X |')

@@ -46,7 +46,9 @@ UNSAFE_AND_MALFORMED_INPUTS = [
 
 @pytest.mark.parametrize('text', UNSAFE_AND_MALFORMED_INPUTS)
 def test_rejects_unsafe_and_malformed_inputs(text):
+    # '+ C' 유무와 무관하게 is_correct() 내부 parse_safe_expr() 경로를 거치도록 두 유형 모두 검사
     assert not problems.is_correct(text, 'x**3 + C', problem_type='indefinite')
+    assert not problems.is_correct(text, 'x**3', problem_type='derivative')
     assert problems.answer_to_latex(text) is None
 
 

@@ -4,15 +4,19 @@ set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
-if [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+if [ -n "${PYTHON:-}" ]; then
+  :
+elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
   PYTHON="$REPO_ROOT/.venv/bin/python"
+elif [ -x "$REPO_ROOT/.venv/Scripts/python.exe" ]; then
+  PYTHON="$REPO_ROOT/.venv/Scripts/python.exe"
 else
-  PYTHON="${PYTHON:-python3}"
+  PYTHON="python3"
 fi
 
-# 1. GitHub CI 워크플로 금지 (로컬 훅으로만 검사)
-if [ -d "$REPO_ROOT/.github/workflows" ]; then
-  echo "오류: .github/workflows/ 디렉터리는 허용되지 않습니다." >&2
+# 1. GitHub CI 워크플로 금지 (심볼릭 링크·동명 파일 포함, 로컬 훅으로만 검사)
+if [ -e "$REPO_ROOT/.github/workflows" ] || [ -L "$REPO_ROOT/.github/workflows" ]; then
+  echo "오류: .github/workflows 경로는 허용되지 않습니다." >&2
   exit 1
 fi
 
@@ -20,7 +24,7 @@ fi
 "$PYTHON" -m compileall -q src tests
 
 # 3. 오프라인 테스트 스위트
-"$PYTHON" -m pytest -q
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 "$PYTHON" -m pytest -q
 
 # 4. 노트북 개인정보 메타데이터 잔존 여부 검사
 "$PYTHON" - <<'EOF'

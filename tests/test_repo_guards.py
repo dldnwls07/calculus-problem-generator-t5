@@ -1,18 +1,31 @@
 """저장소 구조·보안·개인정보·의존 방향 가드 테스트."""
 import ast
 import json
+import os
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / 'src'
 TESTS_DIR = REPO_ROOT / 'tests'
-ML_LIBS = {'torch', 'transformers', 'datasets'}
+ML_LIBS = {'torch', 'transformers', 'accelerate', 'datasets'}
 ENTRYPOINTS = {'make_dataset', 'train', 'solve'}
+BANNED_IMPORTS = {'sympify', 'eval', 'exec', 'parse_expr'}
+BANNED_CALL_NAMES = {'sympify', 'eval', 'exec', 'parse_expr'}
+
+
+def _walk_module_level(nodes):
+    """함수·클래스 본문은 제외하고 제어문 내부를 포함한 모듈 수준 노드를 순회합니다."""
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        yield node
+        for child in ast.iter_child_nodes(node):
+            yield from _walk_module_level([child])
 
 
 def _collect_imports(tree, top_level_only=False):
     modules = set()
-    nodes = tree.body if top_level_only else ast.walk(tree)
+    nodes = _walk_module_level(tree.body) if top_level_only else ast.walk(tree)
     for node in nodes:
         if isinstance(node, ast.Import):
             modules.update(alias.name.split('.')[0] for alias in node.names)
@@ -47,15 +60,15 @@ def test_dependency_direction_and_no_unsafe_calls():
 
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
-                assert all(alias.name != 'sympify' for alias in node.names), f'{path}: sympify import'
+                assert all(alias.name not in BANNED_IMPORTS for alias in node.names), f'{path}: {node.module}'
             if isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name):
-                    assert node.func.id not in {'sympify', 'eval'}, f'{path}: {node.func.id}'
+                    assert node.func.id not in BANNED_CALL_NAMES, f'{path}: {node.func.id}'
                 elif isinstance(node.func, ast.Attribute):
-                    # SymPy Poly.eval()은 허용하고, sympify 및 builtins.eval()만 금지합니다.
-                    assert node.func.attr != 'sympify', f'{path}: sympify'
-                    if node.func.attr == 'eval' and isinstance(node.func.value, ast.Name):
-                        assert node.func.value.id not in {'builtins', '__builtins__'}, f'{path}: eval'
+                    # SymPy Poly.eval()은 허용하고, sympify·parse_expr·builtins.eval/exec만 금지합니다.
+                    assert node.func.attr not in {'sympify', 'parse_expr'}, f'{path}: {node.func.attr}'
+                    if node.func.attr in {'eval', 'exec'} and isinstance(node.func.value, ast.Name):
+                        assert node.func.value.id not in {'builtins', '__builtins__'}, f'{path}: {node.func.attr}'
 
 
 def test_python_files_under_600_lines():
@@ -66,4 +79,4 @@ def test_python_files_under_600_lines():
 
 
 def test_no_github_workflows_directory():
-    assert not (REPO_ROOT / '.github' / 'workflows').exists()
+    assert not os.path.lexists(REPO_ROOT / '.github' / 'workflows')
