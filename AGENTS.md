@@ -6,61 +6,62 @@ SymPy로 정답이 확실한 다항식 미분·부정적분·정적분 문제를
 ## 구조와 의존 방향
 | 경로 | 역할 |
 |---|---|
-| `src/problems.py` | 핵심: 문제 생성, 문자열 형식, 풀이 과정, 자릿수 쪼개기, 채점, LaTeX 변환 (sympy와 표준 라이브러리만 사용) |
+| `src/safe_expr.py` | 최내부: Python `ast` 기반 안전한 다항식 파서 및 `+ C` 조건 비교기 (`sympy`와 표준 라이브러리만 사용) |
+| `src/problems.py` | 핵심: 문제 생성, 문자열 형식, 풀이 과정, 자릿수 쪼개기, 적분상수 규칙 채점, LaTeX 변환 |
 | `src/make_dataset.py` | 진입점: `data/*.jsonl`, `data/ood/*.jsonl`, 문제지(`.md`, `.tex`) 생성 |
-| `src/train.py` | 진입점: T5 파인튜닝, 정답률 평가, `format.json`·`accuracy.json`·`samples.md` 저장 |
-| `src/solve.py` | 진입점: 학습된 모델에게 새 문제를 내는 대화형 CLI |
-| `docs/sample_problem_sheet.{md,tex}` | `make_dataset.py`가 만든 예시 문제지 |
+| `src/train.py` | 진입점: T5 파인튜닝, 균형 샘플링 정답률 평가, 전체 토큰 길이 검사, `format.json`·`accuracy.json`·`samples.md` 저장 |
+| `src/solve.py` | 진입점: 로컬 모델 경로 검증 후 학습된 모델에게 새 문제를 내는 대화형 CLI |
+| `tests/` | 모델 다운로드 없이 도는 오프라인 `pytest` 스위트(채점 안전성, OOD 균형 평가, CLI 검증, 저장소 가드) |
+| `.githooks/pre-push` | 로컬 push 전 검사(`.github/workflows/` 없음, `compileall`, `pytest`, 노트북 메타데이터 0건) |
+| `requirements-dev.txt` | 실행 의존성(`requirements.txt`)과 테스트 도구(`pytest`) |
+| `docs/sample_problem_sheet.{md,tex}` | `make_dataset.py --count 1000`이 만든 예시 문제지 |
 | `notebooks/original_colab_notebook.ipynb` | 처음 버전 Colab 노트북 (기록용) |
 
-의존 방향은 진입점 3개 → `problems.py` 한 방향입니다. 진입점끼리는 import하지 않고, `problems.py`는 진입점이나 torch·transformers·datasets를 import하지 않습니다. 무거운 라이브러리는 진입점 함수 안에서 지연 import합니다. `src/`는 패키지가 아니며 `python src/<파일>.py`로 실행해 `from problems import ...`가 동작합니다.
+의존 방향은 진입점 3개 → `problems.py` → `safe_expr.py` 한 방향입니다. 진입점끼리는 import하지 않고, `problems.py`·`safe_expr.py`는 진입점이나 torch·transformers·datasets를 import하지 않습니다. 무거운 라이브러리는 진입점 함수 안에서 지연 import합니다. `src/`는 패키지가 아니며 `python src/<파일>.py`로 실행해 `from problems import ...`가 동작합니다.
 
 ## 명령 (저장소 루트에서)
 
-### 실행해 확인함 (2026-12-27, macOS arm64, Python 3.12.13, sympy 1.14.0, transformers 5.27.1, datasets 5.2.0, torch 2.16.0)
+### 실행해 확인함 (2027-01-02, macOS arm64, Python 3.12.13, sympy 1.14.0, transformers 5.27.1, accelerate 1.16.0, datasets 5.2.0, torch 2.16.0, sentencepiece 0.2.3, pytest 9.2.0)
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -r requirements.txt
-uv pip install --python .venv/bin/python 'accelerate>=1.1.0'   # requirements.txt에 빠져 있음
-.venv/bin/python -m compileall -q src                          # 문법 검사
-.venv/bin/python src/make_dataset.py                           # data/ 생성 (기본값, 약 40초)
-.venv/bin/python src/make_dataset.py --count 1000 --out-dir "$(mktemp -d)"   # 문제지가 docs/ 예시와 바이트 단위로 같음
+uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev.txt
+.venv/bin/python -m compileall -q src tests                                 # 문법 검사
+.venv/bin/pytest -q                                                          # 오프라인 전체 테스트
+bash -n .githooks/pre-push && ./.githooks/pre-push                           # 로컬 훅 직접 검증
+.venv/bin/python src/make_dataset.py --count 1000 --ood-count 10 --out-dir "$(mktemp -d)"   # docs/ 예시와 바이트 동일
 .venv/bin/python src/train.py --help
 .venv/bin/python src/solve.py --help
 ```
 
 ### 실행하지 못함
-- `python src/train.py`: 모델 다운로드와 학습이 필요합니다(GPU 권장). 실제 t5-small 토크나이저 동작과 정답률은 확인되지 않았습니다.
+- `python src/train.py`: 모델 다운로드와 GPU 학습이 필요합니다. 실제 `t5-small` 토크나이저 동작과 정답률은 아직 확인되지 않았습니다.
 - `python src/solve.py --model-dir model/fine_tuned_model`: 학습된 모델이 저장소에 없습니다.
 
 ### 테스트·린트
-**없습니다.** 테스트 코드, 린터·포매터·타입 검사 설정, git 훅, CI 워크플로가 하나도 없습니다.
+- 오프라인 `pytest` 스위트(`tests/`)가 있으며, `tests/test_repo_guards.py`가 의존 방향·`sympify`/`eval` 미사용·600줄 이하·노트북 메타데이터 0건·`.github/workflows/` 없음을 강제합니다.
+- `.githooks/pre-push`를 로컬에서 활성화하려면 `git config core.hooksPath .githooks`를 실행합니다. GitHub CI 워크플로는 두지 않습니다.
 
 ## 도메인 규칙
 - 문제 문자열 형식(`derivative:`, `integrate:`, `definite integral: <식> from a to b`)은 데이터 생성·학습·풀이가 공유하는 계약입니다. `problems.py`에서만 정의하고 바꿉니다.
 - 모델 입출력은 ASCII, 사람에게 보여 줄 때만 LaTeX입니다. T5 토크나이저에 `\ { }`가 없다는 것이 이유입니다(코드 주석 기준).
-- 부정적분 정답은 ` + C`로 끝납니다. 풀이 과정의 마지막은 항상 `answer: <정답>`이고 채점은 그 뒤만 봅니다.
+- 부정적분만 `+ C`가 필수(`+C`/`+ C` 공백 허용)이고, 미분·정적분에 `+ C`가 붙으면 오답입니다. 풀이 과정의 마지막은 항상 `answer: <정답>`이고 채점은 그 뒤만 봅니다.
 - 모델 출력 파싱·채점 로직을 바꿀 때는 임의 코드 실행·자원 고갈을 막는 보안 점검을 거칩니다.
 - 범위: 학습은 계수 절댓값 1~20·차수 0~10, `ood_coef`는 계수 21~50, `ood_degree`는 차수 11~15 항을 반드시 포함. 항은 1~3개, 정적분 구간은 `a∈[-3,2]`, `b∈[a+1,3]`.
 - `data/ood/`는 학습에 절대 넣지 않습니다. 검증 분할은 `data/*.jsonl`의 10%입니다.
-- 학습 형식(풀이 과정, 자릿수 쪼개기, 정답 최대 길이)은 `train.py`가 `format.json`에 쓰고 `solve.py`가 읽습니다. 둘은 함께 바꿉니다.
+- 학습 형식(풀이 과정, 자릿수 쪼개기, 정답 최대 길이, 빔 수)은 `train.py`가 `format.json`에 쓰고 `solve.py`가 읽고 검증합니다. 둘은 함께 바꿉니다.
 - 자릿수 쪼개기는 "숫자 공백 숫자"를 다시 붙입니다. 형식에 띄어 쓴 두 숫자를 새로 넣으면 복원이 깨집니다.
-- 같은 `--seed`면 같은 데이터가 나와야 합니다(난수는 `new_rng`로 전달).
+- 같은 `--seed`면 같은 데이터와 평가 샘플이 나와야 합니다(난수는 `new_rng` 또는 고정 시드로 전달).
 
 ## 건드리면 안 되는 것
-- `notebooks/`: 처음 버전의 기록입니다. 개선 코드를 옮겨 넣지 않습니다(메타데이터 정리는 소유자 확인 후 별도 작업).
+- `notebooks/`: 처음 버전의 기록입니다. 개선 코드를 옮겨 넣지 않습니다.
 - `docs/sample_problem_sheet.*`: 손으로 고치지 않습니다. 형식이 바뀌면 `--count 1000`으로 다시 만들어 복사합니다.
 - `data/`, `model/`, `results/`, 모델 가중치, `.env`: 커밋하지 않습니다.
 - 학습, 모델 다운로드, 유료 API 호출은 사용자가 요청할 때만 합니다.
 
 ## 알려진 문제
-1. **일반화 정답률이 정적분만 채점**: `train.py`의 `load_ood`가 파일 이름순으로 이어 붙이고 앞 500개(`--eval-samples`)만 씁니다. 기본 데이터에서 `ood_coef`, `ood_degree` 모두 500개 전부 정적분임을 확인했습니다. 검증 세트(세 유형 혼합)와 비교할 수 없습니다.
-2. **채점이 느슨함**: `+ C` 누락·불필요한 `+ C`·계산하지 않은 `integrate(...)`가 정답 처리되고, `+C`(공백 없음)는 오답이 됩니다.
-3. `requirements.txt`에 `accelerate`가 없어 README 설치만으로는 `Seq2SeqTrainingArguments`에서 `ImportError`가 납니다. 버전 상한도 없습니다.
-4. 모델 폴더가 없으면 `solve.py`가 Hugging Face 저장소 이름으로 해석해 접속 오류를 냅니다.
-5. 평가는 `num_beams=1`, `solve.py`는 4라서 정답률과 시연 결과가 다를 수 있습니다. 토큰 길이 검사는 학습 문제 200개만 보고 정답 제한과만 비교합니다.
-6. 중복: `NAMES`(`problems.py`, `solve.py`), 풀이 계산 두 벌(`solution_steps`, `steps_to_latex`), 정적분 `F(b)-F(a)` 계산 세 곳(`make_problem`, `solution_steps`, `steps_to_latex`), JSONL 쓰기 두 곳(`make_dataset.py`의 `main`).
-7. 학습 결과(정답률, 로그, 예시)가 저장소에 없습니다. 노트북은 셀 8개 중 2개만 실행 기록이 있습니다.
+1. 실제 GPU 학습 결과(`accuracy.json`, 로그, `samples.md`)와 실제 `t5-small` 토크나이저 검증이 저장소에 없습니다. README의 "약 5배 빨라짐"도 현 환경에서 재측정하지 않았습니다.
+2. 노트북 첫 커밋(`fa30191`)에 남은 메타데이터 이력 처리 여부는 소유자 결정 대기 중입니다(현재 `main`의 노트북 파일에는 `displayName`·`userId` 0건).
+3. 의도적으로 유지한 소규모 중복: 풀이 계산 두 벌(`solution_steps`, `steps_to_latex`), JSONL 쓰기 두 곳(`make_dataset.py`의 `main`).
 
 ## 작업 규칙
 
@@ -80,12 +81,12 @@ uv pip install --python .venv/bin/python 'accelerate>=1.1.0'   # requirements.tx
 
 ## 이 프로젝트에 적용할 때
 - **1·7·9**: 워크트리는 `.worktrees/<이름>`, 기본 브랜치는 `main`, 원격은 `origin`(이미 있음).
-- **2**: 안쪽 계층은 `src/problems.py`, 바깥 계층(입출력·프레임워크)은 `make_dataset.py`·`train.py`·`solve.py`. 지금 `problems.py`는 생성·채점·LaTeX 표기를 한 파일에 담고 있어, 손댈 때 책임 분리를 먼저 검토합니다.
-- **3**: 문제 형식·범위·유형 이름은 `problems.py`의 것을 import합니다(남은 중복은 알려진 문제 6).
-- **4**: 600줄이 넘는 파일은 없습니다(최대 `problems.py` 약 250줄).
+- **2**: 안쪽 계층은 `src/safe_expr.py` → `src/problems.py`, 바깥 계층(입출력·프레임워크)은 `make_dataset.py`·`train.py`·`solve.py`.
+- **3**: 문제 형식·범위·유형 이름·기본 빔 수는 `problems.py`의 것을 import합니다(남은 의도적 중복은 알려진 문제 3).
+- **4**: 모든 `src/*.py`·`tests/*.py`는 600줄 이하이며 `tests/test_repo_guards.py`가 검사합니다.
 - **5**: 삼각·지수·로그 함수 같은 문제 범위 확장은 새 기능이므로 보고만 합니다.
-- **6**: 아직 강제 장치가 없습니다. 필요한 것: 모델 없이 도는 `tests/`(일반화 평가의 유형 구성, 채점기 안전성과 `+ C`, 형식 왕복 변환, 의존 방향), 이를 돌리는 `.githooks/pre-push`(`git config core.hooksPath .githooks`), 600줄 검사.
-- **8**: "전체 CI"는 로컬에서 `compileall` → `make_dataset.py --count 200 --ood-count 50 --out-dir <임시 폴더>` → `train.py --help` → `solve.py --help`, 테스트가 생기면 테스트까지입니다. 배포 설정이 없어 배포 단계는 해당 없습니다. 데이터 생성 소요 시간은 합격 기준이 아닙니다.
-- **10**: `problems.py` 변경은 세 진입점에 영향을 주므로 먼저 끝내고, 진입점별 작업만 병렬로 나눕니다.
+- **6**: `tests/` 오프라인 스위트와 `.githooks/pre-push`(활성화: `git config core.hooksPath .githooks`)가 핵심 규칙·600줄·보안·메타데이터·워크플로 금지를 강제합니다.
+- **8**: "전체 CI"는 로컬에서 `compileall` → `pytest -q` → `bash -n .githooks/pre-push && ./.githooks/pre-push` → `make_dataset.py --count 200 --ood-count 50 --out-dir <임시 폴더>` → `train.py --help` → `solve.py --help`입니다. 배포 설정이 없어 배포 단계는 해당 없습니다.
+- **10**: `safe_expr.py`·`problems.py` 변경은 세 진입점에 영향을 주므로 먼저 끝내고, 진입점별 작업만 병렬로 나눕니다.
 - **11**: graphify는 `graphify extract . --code-only`(API 키 불필요, 노트북은 제외됨)로 만들고 이후 `graphify update .`. 화면이 없어 hallmark·Impeccable·unslop은 해당 없습니다. 모델 출력 채점·모델 로딩을 바꿀 때는 `cloudflare/security-audit-skill`이 맞습니다.
-- **12**: `.github/`와 워크플로가 없습니다. 추가하지 말고 로컬 훅으로 검사합니다.
+- **12**: `.github/`와 워크플로가 없습니다. 추가하지 말고 `.githooks/pre-push`와 `tests/test_repo_guards.py`로 검사합니다.
