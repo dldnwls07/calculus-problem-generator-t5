@@ -69,7 +69,7 @@ def load_format(model_dir):
         return defaults
     try:
         loaded = json.loads(fmt_path.read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise SystemExit(f'오류: format.json을 읽을 수 없습니다: {fmt_path}\n({exc})')
     if not isinstance(loaded, dict):
         raise SystemExit(f'오류: format.json 형식이 올바르지 않습니다(JSON 객체 필요): {fmt_path}')
@@ -110,7 +110,7 @@ def main():
     try:
         tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
         model = AutoModelForSeq2SeqLM.from_pretrained(model_dir, local_files_only=True)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise SystemExit(
             f'오류: 로컬 모델 폴더에서 모델 또는 토크나이저를 불러올 수 없습니다: {model_dir}\n({exc})'
         )

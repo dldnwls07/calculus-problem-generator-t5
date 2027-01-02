@@ -38,7 +38,7 @@ def _check_ascii_text(text, max_length):
         raise ValueError('수식이 비어 있거나 길이가 허용 한도를 초과했습니다.')
     if not stripped.isascii():
         raise ValueError('수식은 ASCII 문자만 허용합니다.')
-    if any(ch in stripped for ch in ('\n', '\r', ';', '#', '_')):
+    if any(ch in stripped for ch in ('\n', '\r', '\f', '\v', ';', '#', '_')):
         raise ValueError('수식에 허용되지 않는 문자가 포함되어 있습니다.')
     return stripped
 
@@ -70,11 +70,11 @@ def split_constant_of_integration(text):
 
 
 def _measure_and_check_poly(expr):
-    """유리수 계수 다항식의 (차수, 최대 분자 비트수, 최대 분모 비트수)를 검사·반환합니다."""
+    """유리수 계수 다항식을 정규화하고 (식, 차수, 최대 분자 비트수, 최대 분모 비트수)를 반환합니다."""
     poly = Poly(expand(expr), x)
     terms = poly.terms()
     if not terms:
-        return 0, 1, 1
+        return Integer(0), 0, 1, 1
     max_deg = 0
     max_p_bits = 1
     max_q_bits = 1
@@ -90,7 +90,7 @@ def _measure_and_check_poly(expr):
         max_q_bits = max(max_q_bits, q_bits)
     if max_deg > MAX_DEGREE:
         raise ValueError('수식 차수가 허용 한도를 초과했습니다.')
-    return max_deg, max_p_bits, max_q_bits
+    return poly.as_expr(), max_deg, max_p_bits, max_q_bits
 
 
 def _eval_node(node, depth, state):
@@ -113,8 +113,8 @@ def _eval_node(node, depth, state):
                 raise ValueError('실수 리터럴이 허용 범위를 벗어났습니다.')
             # 1e-1000 같은 극소 실수는 Python 파싱 단계에서 0.0으로 언더플로되어 Integer(0)으로 처리됩니다.
             rational = Rational(str(value))
-            deg, p_bits, q_bits = _measure_and_check_poly(rational)
-            return rational, deg, p_bits, q_bits, False
+            normalized_expr, deg, p_bits, q_bits = _measure_and_check_poly(rational)
+            return normalized_expr, deg, p_bits, q_bits, False
         raise ValueError('허용되지 않는 상수 형식입니다.')
 
     if isinstance(node, ast.Name):
@@ -171,8 +171,8 @@ def _eval_node(node, depth, state):
         else:
             raise ValueError('허용되지 않는 이항 연산자입니다.')
 
-        deg, p_bits, q_bits = _measure_and_check_poly(result)
-        return expand(result), deg, p_bits, q_bits, has_x
+        normalized_expr, deg, p_bits, q_bits = _measure_and_check_poly(result)
+        return normalized_expr, deg, p_bits, q_bits, has_x
 
     raise ValueError('허용되지 않는 수식 구문입니다.')
 
